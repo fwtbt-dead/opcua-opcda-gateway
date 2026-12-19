@@ -1,0 +1,8 @@
+{
+  "endpoint": "opc.tcp://127.0.0.1:4840",
+  "username": "",
+  "password": "",
+  "reconnectMs": 5000,
+  "webPort": 8081,
+  "tags": []
+}

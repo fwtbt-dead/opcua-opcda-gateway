@@ -1,0 +1,67 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>OPC DA Gateway</title>
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<h1>OPC DA Gateway <span id="connBadge" class="badge bad">...</span></h1>
+
+<div class="row">
+  <div class="panel" id="panelCfg">
+    <h2>1. OPC UA соединение</h2>
+    <table class="form">
+      <tr><td>Endpoint</td><td><input id="endpoint" size="36" placeholder="opc.tcp://host:4840"></td></tr>
+      <tr><td>Login</td><td><input id="username" size="20" placeholder="(анонимно)"></td></tr>
+      <tr><td>Пароль</td><td><input id="password" type="password" size="20"></td></tr>
+      <tr><td>Reconnect, мс</td><td><input id="reconnectMs" size="8" value="5000"></td></tr>
+      <tr><td>Web-порт</td><td><input id="webPort" size="8" value="8081" disabled title="требует перезапуска"></td></tr>
+    </table>
+    <div class="btns">
+      <button id="btnDiscover">Discover</button>
+      <button id="btnSave">Сохранить и подключить</button>
+      <button id="btnReconnect">Reconnect UA</button>
+    </div>
+    <div id="uaMsg" class="msg"></div>
+    <div id="discoverBox"></div>
+  </div>
+
+  <div class="panel" id="panelBrowse">
+    <h2>2. Дерево OPC UA</h2>
+    <div class="btns">
+      <button id="btnBrowseRoot">Обновить корень</button>
+      <span id="browsePath" class="mono small"></span>
+    </div>
+    <div id="browseBox" class="scroll"></div>
+  </div>
+</div>
+
+<div class="panel">
+  <h2>3. Маппинг тегов (UA NodeId &harr; OPC DA)</h2>
+  <table class="grid" id="tagTable">
+    <thead>
+      <tr><th>DA тег (itemID)</th><th>UA NodeId</th><th>DA тип</th><th>Доступ</th><th>Значение</th><th>Качество</th><th>Статус</th><th></th></tr>
+    </thead>
+    <tbody id="tagRows"></tbody>
+  </table>
+  <div class="btns">
+    <input id="newNodeId" size="28" placeholder="ns=2;s=... (из дерева)">
+    <input id="newDaName" size="28" placeholder="имя DA тега, напр. Line1.Temp">
+    <select id="newDaType">
+      <option value="auto">auto</option>
+      <option>bool</option><option>int8</option><option>uint8</option>
+      <option>int16</option><option>uint16</option><option>int32</option><option>uint32</option>
+      <option>int64</option><option>uint64</option><option>float</option><option>double</option>
+      <option>string</option><option>datetime</option>
+    </select>
+    <select id="newAccess"><option>RO</option><option>RW</option></select>
+    <button id="btnAddTag">Добавить тег</button>
+    <button id="btnSaveTags">Применить маппинг</button>
+  </div>
+  <div id="tagMsg" class="msg"></div>
+</div>
+
+<script src="/app.js"></script>
+</body>
+</html>

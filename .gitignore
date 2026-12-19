@@ -1,0 +1,5 @@
+build/
+logs/
+config.json
+*.o
+*.exe
