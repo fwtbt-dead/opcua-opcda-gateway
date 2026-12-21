@@ -1714,6 +1714,14 @@ static bool createRegKey(HKEY root, const std::string& sub, REGSAM view) {
     return true;
 }
 
+static bool regKeyExists(HKEY root, const std::string& sub, REGSAM view) {
+    HKEY k;
+    LONG r = RegOpenKeyExA(root, sub.c_str(), 0, KEY_READ | view, &k);
+    if(r != ERROR_SUCCESS) return false;
+    RegCloseKey(k);
+    return true;
+}
+
 static bool queryProxyStubValue(const std::string& sub, REGSAM view) {
     HKEY k;
     if(RegOpenKeyExA(HKEY_LOCAL_MACHINE, sub.c_str(), 0, KEY_READ | view, &k) != ERROR_SUCCESS)
@@ -1833,11 +1841,21 @@ static bool registerServer(bool reg, bool perUser) {
 
     g_lastRegError = ERROR_SUCCESS;
     if(!reg) {
-        if(!perUser) writeRegistration(HKEY_LOCAL_MACHINE, views, exePath, false);
+        bool hklmLeft = false;
+        if(!perUser) {
+            writeRegistration(HKEY_LOCAL_MACHINE, views, exePath, false);
+            std::string clsidPath = std::string("Software\\Classes\\CLSID\\") + kClsidStr;
+            for(size_t i = 0; i < views.size(); i++)
+                if(regKeyExists(HKEY_LOCAL_MACHINE, clsidPath, views[i])) hklmLeft = true;
+        }
         writeRegistration(HKEY_CURRENT_USER, views, exePath, false);
         printf("Unregistered CLSID %s from %s (%u registry view%s)\n",
                kClsidStr, perUser ? "HKCU" : "HKLM and HKCU",
                (unsigned)views.size(), views.size() == 1 ? "" : "s");
+        if(hklmLeft) {
+            printf("WARNING: HKLM registration could not be removed; run as Administrator.\n");
+            return false;
+        }
         return true;
     }
 
