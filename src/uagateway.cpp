@@ -811,7 +811,7 @@ static void httpStatic(SOCKET s, const std::string& path) {
     std::string name;
     std::string ctype = "text/plain; charset=utf-8";
     if(path == "/" || path == "/index.html") { name = "index.html"; ctype = "text/html; charset=utf-8"; }
-    else if(path == "/app.js") { name = "app.js"; ctype = "application/javascript; charset=utf-8"; }
+    else if(path == "/app.js") { name = "app.js"; ctype = "text/javascript; charset=utf-8"; }
     else if(path == "/style.css") { name = "style.css"; ctype = "text/css; charset=utf-8"; }
     else if(path == "/favicon.ico") { httpReply(s, 204, "image/x-icon", ""); return; }
     else { httpReply(s, 404, "text/plain; charset=utf-8", "Not found"); return; }

@@ -1627,9 +1627,12 @@ static void heartbeatThread() {
     }
 }
 
-// ---------------- registration (HKCU, no admin required) ----------------
+// ---------------- registration (machine-wide HKLM; HKCU only by request) ----------------
 static const char* kClsidStr = "{7B3A2F10-9C4E-4D6B-A1E2-5F8C3D7E9B21}";
 static const char* kProgId = "OpcDaGateway.LocalServer.1";
+static const char* kCatOpcDa10 = "{63D5F430-CFE4-11D1-B2C8-0060083BA1FB}";
+static const char* kCatOpcDa20 = "{63D5F432-CFE4-11D1-B2C8-0060083BA1FB}";
+static LONG g_lastRegError = ERROR_SUCCESS;
 
 #ifndef KEY_WOW64_64KEY
 #define KEY_WOW64_64KEY 0x0100
@@ -1689,11 +1692,26 @@ static void deleteKeyTree(HKEY root, const char* sub, REGSAM view) {
 
 static bool setRegStr(HKEY root, const std::string& sub, const char* name, const std::string& val, REGSAM view) {
     HKEY k;
-    if(RegCreateKeyExA(root, sub.c_str(), 0, NULL, 0, KEY_WRITE | view, NULL, &k, NULL) != ERROR_SUCCESS)
+    LONG r = RegCreateKeyExA(root, sub.c_str(), 0, NULL, 0, KEY_WRITE | view, NULL, &k, NULL);
+    if(r != ERROR_SUCCESS) {
+        g_lastRegError = r;
         return false;
-    LONG r = RegSetValueExA(k, name, 0, REG_SZ, (const BYTE*)val.c_str(), (DWORD)val.size() + 1);
+    }
+    r = RegSetValueExA(k, name, 0, REG_SZ, (const BYTE*)val.c_str(), (DWORD)val.size() + 1);
     RegCloseKey(k);
+    if(r != ERROR_SUCCESS) g_lastRegError = r;
     return r == ERROR_SUCCESS;
+}
+
+static bool createRegKey(HKEY root, const std::string& sub, REGSAM view) {
+    HKEY k;
+    LONG r = RegCreateKeyExA(root, sub.c_str(), 0, NULL, 0, KEY_WRITE | view, NULL, &k, NULL);
+    if(r != ERROR_SUCCESS) {
+        g_lastRegError = r;
+        return false;
+    }
+    RegCloseKey(k);
+    return true;
 }
 
 static bool queryProxyStubValue(const std::string& sub, REGSAM view) {
@@ -1767,36 +1785,96 @@ static void checkCoreComponents() {
     }
 }
 
-static bool registerServer(bool reg) {
+static bool writeRegistration(HKEY root, const std::vector<REGSAM>& views,
+                              const std::string& exePath, bool add) {
     std::string clsidPath = std::string("Software\\Classes\\CLSID\\") + kClsidStr;
     std::string progPath = std::string("Software\\Classes\\") + kProgId;
+    std::string appIdPath = std::string("Software\\Classes\\AppID\\") + kClsidStr;
+    std::string cat10Path = std::string("Software\\Classes\\Component Categories\\") + kCatOpcDa10;
+    std::string cat20Path = std::string("Software\\Classes\\Component Categories\\") + kCatOpcDa20;
+    std::string impl10Path = clsidPath + "\\Implemented Categories\\" + kCatOpcDa10;
+    std::string impl20Path = clsidPath + "\\Implemented Categories\\" + kCatOpcDa20;
+    bool ok = true;
+    for(size_t i = 0; i < views.size(); i++) {
+        REGSAM v = views[i];
+        if(!add) {
+            deleteKeyTree(root, clsidPath.c_str(), v);
+            deleteKeyTree(root, progPath.c_str(), v);
+            deleteKeyTree(root, appIdPath.c_str(), v);
+            continue;
+        }
+        bool one = true;
+        one &= setRegStr(root, clsidPath, NULL, "OpcDaGateway Local OPC DA Server", v);
+        one &= setRegStr(root, clsidPath + "\\LocalServer32", NULL, "\"" + exePath + "\"", v);
+        one &= setRegStr(root, clsidPath + "\\ProgID", NULL, kProgId, v);
+        one &= setRegStr(root, clsidPath + "\\AppID", NULL, kClsidStr, v);
+        one &= createRegKey(root, impl10Path, v);
+        one &= createRegKey(root, impl20Path, v);
+        one &= setRegStr(root, progPath, NULL, "OpcDaGateway Local OPC DA Server", v);
+        one &= setRegStr(root, progPath + "\\CLSID", NULL, kClsidStr, v);
+        one &= setRegStr(root, progPath + "\\OPC\\Vendor", NULL, "OpcDaGateway", v);
+        one &= setRegStr(root, appIdPath, NULL, "OpcDaGateway Local OPC DA Server", v);
+        // OPCEnum enumerates servers by these OPC DA component categories.
+        one &= setRegStr(root, cat10Path, NULL, "OPC Data Access Servers Version 1.0", v);
+        one &= setRegStr(root, cat20Path, NULL, "OPC Data Access Servers Version 2.0", v);
+        if(!one) {
+            ok = false;
+            if(g_lastRegError == ERROR_SUCCESS) g_lastRegError = ERROR_WRITE_FAULT;
+        }
+    }
+    return ok;
+}
+
+static bool registerServer(bool reg, bool perUser) {
+    char exe[MAX_PATH * 4];
+    DWORD n = GetModuleFileNameA(NULL, exe, sizeof(exe));
+    std::string exePath(exe, n);
     std::vector<REGSAM> views = regViews();
-    if(reg) {
-        char exe[MAX_PATH * 4];
-        DWORD n = GetModuleFileNameA(NULL, exe, sizeof(exe));
-        std::string exePath(exe, n);
-        bool ok = true;
-        for(size_t i = 0; i < views.size(); i++) {
-            REGSAM v = views[i];
-            ok &= setRegStr(HKEY_CURRENT_USER, clsidPath, NULL, "OpcDaGateway Local OPC DA Server", v);
-            ok &= setRegStr(HKEY_CURRENT_USER, clsidPath + "\\LocalServer32", NULL, "\"" + exePath + "\"", v);
-            ok &= setRegStr(HKEY_CURRENT_USER, progPath, NULL, "OpcDaGateway Local OPC DA Server", v);
-            ok &= setRegStr(HKEY_CURRENT_USER, progPath + "\\CLSID", NULL, kClsidStr, v);
-        }
-        checkCoreComponents();
-        printf("%s: CLSID %s -> %s (%u registry view%s, per-user HKCU)\n",
-               ok ? "Registered" : "Register FAILED", kClsidStr, exePath.c_str(),
+
+    g_lastRegError = ERROR_SUCCESS;
+    if(!reg) {
+        if(!perUser) writeRegistration(HKEY_LOCAL_MACHINE, views, exePath, false);
+        writeRegistration(HKEY_CURRENT_USER, views, exePath, false);
+        printf("Unregistered CLSID %s from %s (%u registry view%s)\n",
+               kClsidStr, perUser ? "HKCU" : "HKLM and HKCU",
                (unsigned)views.size(), views.size() == 1 ? "" : "s");
-        return ok;
-    } else {
-        for(size_t i = 0; i < views.size(); i++) {
-            deleteKeyTree(HKEY_CURRENT_USER, clsidPath.c_str(), views[i]);
-            deleteKeyTree(HKEY_CURRENT_USER, progPath.c_str(), views[i]);
-        }
-        printf("Unregistered CLSID %s (%u registry view%s, per-user HKCU)\n",
-               kClsidStr, (unsigned)views.size(), views.size() == 1 ? "" : "s");
         return true;
     }
+
+    // A stale per-user registration would shadow HKLM for the current user.
+    writeRegistration(HKEY_CURRENT_USER, views, exePath, false);
+    if(perUser) {
+        g_lastRegError = ERROR_SUCCESS;
+        bool ok = writeRegistration(HKEY_CURRENT_USER, views, exePath, true);
+        if(ok) {
+            printf("Registered (per-user HKCU): CLSID %s -> %s (%u registry view%s)\n",
+                   kClsidStr, exePath.c_str(), (unsigned)views.size(), views.size() == 1 ? "" : "s");
+            printf("WARNING: HKCU registration is NOT visible to OPCEnum/Matrikon (they run as LocalSystem).\n");
+        } else {
+            printf("Register FAILED in HKCU (error %ld)\n", (long)g_lastRegError);
+        }
+        checkCoreComponents();
+        return ok;
+    }
+
+    g_lastRegError = ERROR_SUCCESS;
+    bool ok = writeRegistration(HKEY_LOCAL_MACHINE, views, exePath, true);
+    if(!ok) {
+        LONG err = g_lastRegError;
+        // Remove partial machine-wide entries, if any.
+        writeRegistration(HKEY_LOCAL_MACHINE, views, exePath, false);
+        printf("Register FAILED in HKLM (error %ld).\n", (long)err);
+        if(err == ERROR_ACCESS_DENIED) {
+            printf("Run register-com.cmd as Administrator (right-click -> Run as administrator).\n");
+        }
+        printf("OPCEnum/Matrikon will NOT see the server with per-user HKCU registration.\n");
+        return false;
+    }
+    printf("Registered (machine-wide HKLM): CLSID %s -> %s (%u registry view%s)\n",
+           kClsidStr, exePath.c_str(), (unsigned)views.size(), views.size() == 1 ? "" : "s");
+    printf("Implemented Categories: OPC DA 1.0 %s, OPC DA 2.0 %s\n", kCatOpcDa10, kCatOpcDa20);
+    checkCoreComponents();
+    return true;
 }
 
 // ---------------- entry point ----------------
@@ -1804,8 +1882,10 @@ int main(int argc, char** argv) {
     gw::logInit(gw::joinPath(gw::joinPath(gw::exeDir(), "logs"), "localda.log"));
     for(int i = 1; i < argc; i++) {
         std::string a = argv[i];
-        if(a == "/regserver" || a == "-regserver" || a == "--regserver") return registerServer(true) ? 0 : 1;
-        if(a == "/unregserver" || a == "-unregserver" || a == "--unregserver") return registerServer(false) ? 0 : 1;
+        if(a == "/regserver" || a == "-regserver" || a == "--regserver") return registerServer(true, false) ? 0 : 1;
+        if(a == "/regserver-user" || a == "-regserver-user" || a == "--regserver-user") return registerServer(true, true) ? 0 : 1;
+        if(a == "/unregserver" || a == "-unregserver" || a == "--unregserver") return registerServer(false, false) ? 0 : 1;
+        if(a == "/unregserver-user" || a == "-unregserver-user" || a == "--unregserver-user") return registerServer(false, true) ? 0 : 1;
     }
     GetSystemTimeAsFileTime(&g_startTime);
     HRESULT hr = CoInitializeEx(NULL, COINIT_MULTITHREADED);

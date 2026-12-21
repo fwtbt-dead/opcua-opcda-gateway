@@ -11,7 +11,7 @@ OPC UA серверу (без шифрования, `SecurityPolicy None`), пу
 |------|------------|
 | `build/UaGateway.exe` | OPC UA клиент + HTTP/веб-UI + IPC-клиент, запускает/перезапускает `LocalDaServer.exe` |
 | `build/LocalDaServer.exe` | Out-of-proc COM сервер OPC DA 2.05a (localhost) + IPC-сервер |
-| `web/` | Веб-интерфейс (ES5 + XHR, без внешних зависимостей) |
+| `web/` | Веб-интерфейс (ES5 + XHR/ActiveX fallback, совместим с IE6/7/8 на XP) |
 | `register-com.cmd` | Регистрация COM-сервера: `LocalDaServer.exe /regserver` |
 | `unregister-com.cmd` | Удаление регистрации COM-сервера: `LocalDaServer.exe /unregserver` |
 | `start-gateway.cmd` | Запуск `UaGateway.exe` (из папки дистрибутива или из `build\`) |
@@ -76,7 +76,7 @@ OPC UA серверу (без шифрования, `SecurityPolicy None`), пу
 можно обойтись без него).
 
 ```powershell
-cd C:\Distr\OpenCode\opcda-gateway
+cd C:\Distr\OpenCode\opcua-opcda-gateway
 powershell -ExecutionPolicy Bypass -File .\build.ps1
 ```
 
@@ -112,26 +112,55 @@ g++ -static -O1 build\uagateway.o build\open62541.o build\common.o -o build\UaGa
 ## Регистрация COM и запуск
 
 Порядок установки: **OPC Core Components Redistributable (x86) → регистрация COM
-(`LocalDaServer.exe /regserver`) → запуск `UaGateway.exe`**.
+от имени администратора → запуск `UaGateway.exe`**.
 
-COM-регистрация выполняется в `HKCU\Software\Classes` (права администратора не нужны):
+COM-регистрация выполняется в `HKLM\Software\Classes` (machine-wide). Это обязательно:
+`OPCEnum` работает как `LocalSystem` и не видит регистрацию в `HKCU`, поэтому Matrikon
+OPC Explorer и другие OPC-клиенты не найдут сервер без HKLM.
 
 ```powershell
-.\LocalDaServer.exe /regserver     # зарегистрировать CLSID и ProgID + проверить Core Components
-.\LocalDaServer.exe /unregserver   # удалить регистрацию
+.\LocalDaServer.exe /regserver     # HKLM + проверка Core Components (нужен администратор)
+.\LocalDaServer.exe /unregserver   # удалить регистрацию из HKLM и HKCU
 ```
 
 В готовом дистрибутиве те же действия выполняют `register-com.cmd` и `unregister-com.cmd`
-(запускать из папки с exe), а запуск шлюза — `start-gateway.cmd`.
+(запускать из папки с exe; на Vista/7/8/10 — «Запуск от имени администратора»), а запуск
+шлюза — `start-gateway.cmd`. На Windows XP нужен вход под учётной записью администратора.
+
+Для тестов без прав администратора можно использовать per-user режим:
+
+```powershell
+.\LocalDaServer.exe /regserver-user
+.\LocalDaServer.exe /unregserver-user
+```
+
+Но HKCU-регистрация видна только процессам этого пользователя и **не видна
+OPCEnum/Matrikon**.
 
 CLSID: `{7B3A2F10-9C4E-4D6B-A1E2-5F8C3D7E9B21}`, ProgID `OpcDaGateway.LocalServer.1`.
 
+`/regserver` записывает `CLSID\...\LocalServer32`, `ProgID`, `AppID`, `Implemented Categories`
+с `CATID_OPCDAServer10` (`{63D5F430-CFE4-11D1-B2C8-0060083BA1FB}`) и
+`CATID_OPCDAServer20` (`{63D5F432-CFE4-11D1-B2C8-0060083BA1FB}`), а также
+`ProgID\OPC\Vendor`. Без `Implemented Categories` OPCEnum не показывает сервер.
+
 На 64-битной Windows (WOW64) 32-битный `LocalDaServer.exe` записывает CLSID/ProgID в оба
-представления реестра (`HKCU\Software\Classes\CLSID\...` для 64-битных клиентов и
-`HKCU\Software\Classes\Wow6432Node\CLSID\...` для 32-битных); `/unregserver` удаляет оба.
-На 32-битной Windows (включая XP) используется единственное представление без флагов.
-`/regserver` также проверяет наличие proxy/stub OPC Core Components в системе и печатает
-предупреждение при отсутствии нужных интерфейсов.
+представления реестра (32- и 64-битное); `/unregserver` удаляет оба. На 32-битной Windows
+(включая XP) используется единственное представление без флагов. `/regserver` также
+проверяет наличие proxy/stub OPC Core Components и печатает предупреждение при отсутствии
+нужных интерфейсов.
+
+### Если Matrikon не видит сервер
+
+1. Убедитесь, что OPC Core Components Redistributable (x86) установлены.
+2. Запустите `register-com.cmd` от имени администратора и проверьте, что в выводе есть
+   `Registered (machine-wide HKLM)` и нет предупреждений про Core Components.
+3. Проверьте реестр:
+   `HKLM\Software\Classes\CLSID\{7B3A2F10-9C4E-4D6B-A1E2-5F8C3D7E9B21}\Implemented Categories\{63D5F432-CFE4-11D1-B2C8-0060083BA1FB}`.
+4. Запустите `UaGateway.exe` — он поднимает `LocalDaServer.exe`.
+5. Откройте Matrikon OPC Explorer; сервер должен быть виден как
+   `OpcDaGateway Local OPC DA Server` / `OpcDaGateway.LocalServer.1`.
+6. Если папка с exe перемещалась — зарегистрируйте COM заново.
 
 Запуск шлюза:
 

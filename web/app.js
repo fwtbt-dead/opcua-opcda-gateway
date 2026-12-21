@@ -2,17 +2,65 @@
 (function () {
   'use strict';
 
+  // --- IE6/7 compatibility: JSON and XMLHttpRequest ---
+  if (typeof window.JSON === 'undefined') window.JSON = {};
+  if (typeof window.JSON.parse !== 'function') {
+    window.JSON.parse = function (text) { return eval('(' + text + ')'); };
+  }
+  if (typeof window.JSON.stringify !== 'function') {
+    window.JSON.stringify = function (value) { return jsonStringify(value); };
+  }
+
+  function jsonStringify(value) {
+    if (value === null || typeof value === 'undefined' || typeof value === 'function') return 'null';
+    var t = typeof value;
+    if (t === 'number') return isFinite(value) ? String(value) : 'null';
+    if (t === 'boolean') return value ? 'true' : 'false';
+    if (t === 'string') {
+      return '"' + value.replace(/\\/g, '\\\\').replace(/"/g, '\\"')
+        .replace(/\r/g, '\\r').replace(/\n/g, '\\n').replace(/\t/g, '\\t')
+        .replace(/\u0008/g, '\\b').replace(/\f/g, '\\f') + '"';
+    }
+    if (Object.prototype.toString.call(value) === '[object Array]') {
+      var arr = [];
+      for (var i = 0; i < value.length; i++) arr.push(jsonStringify(value[i]));
+      return '[' + arr.join(',') + ']';
+    }
+    var parts = [];
+    for (var k in value) {
+      if (Object.prototype.hasOwnProperty.call(value, k)) {
+        parts.push(jsonStringify(k) + ':' + jsonStringify(value[k]));
+      }
+    }
+    return '{' + parts.join(',') + '}';
+  }
+
+  function newXhr() {
+    try {
+      if (typeof XMLHttpRequest !== 'undefined') return new XMLHttpRequest();
+    } catch (e) {}
+    try { return new ActiveXObject('Msxml2.XMLHTTP'); } catch (e2) {}
+    return new ActiveXObject('Microsoft.XMLHTTP');
+  }
+
   function $(id) { return document.getElementById(id); }
 
   function xhr(method, url, body, cb) {
-    var req = new XMLHttpRequest();
+    var req;
+    try { req = newXhr(); } catch (e) { cb(0, null, ''); return; }
+    if (method === 'GET') {
+      url += (url.indexOf('?') >= 0 ? '&' : '?') + '_=' + (new Date()).getTime();
+    }
     req.open(method, url, true);
     if (method === 'POST') req.setRequestHeader('Content-Type', 'application/json');
     req.onreadystatechange = function () {
       if (req.readyState !== 4) return;
+      var status = 0;
+      var text = '';
+      try { status = req.status; text = req.responseText || ''; } catch (e) {}
       var data = null;
-      try { data = JSON.parse(req.responseText); } catch (e) { data = null; }
-      cb(req.status, data, req.responseText);
+      try { data = JSON.parse(text); } catch (e2) { data = null; }
+      cb(status, data, text);
     };
     req.send(body ? JSON.stringify(body) : null);
   }
@@ -127,7 +175,7 @@
         var e = eps[i];
         html += '<div class="discoverItem"><span class="mono">' + esc(e.endpointUrl) + '</span> ' +
           '<span class="small">' + esc(e.serverName) + ' | ' + esc(e.securityPolicyUri) + '</span> ' +
-          '<button class="useEp" data-url="' + esc(e.endpointUrl) + '">Use</button></div>';
+          '<button class="useEp">Use</button></div>';
       }
       var srvs = data.servers || [];
       html += '<div class="small" style="margin-top:6px">Servers [' + esc(data.findServersStatusName || '') + ']: ' + srvs.length + '</div>';
@@ -137,9 +185,13 @@
       }
       box.innerHTML = html;
       var btns = box.getElementsByTagName('button');
+      var epIndex = 0;
       for (var j = 0; j < btns.length; j++) {
         if (btns[j].className === 'useEp') {
-          btns[j].onclick = function () { $('endpoint').value = this.getAttribute('data-url'); cfgDirty = true; };
+          (function (btn, url) {
+            btn.onclick = function () { $('endpoint').value = url; cfgDirty = true; };
+          })(btns[j], eps[epIndex].endpointUrl);
+          epIndex++;
         }
       }
     });
@@ -200,21 +252,57 @@
     renderTagRows();
   }
 
+  var DA_TYPES = ['auto', 'bool', 'int8', 'uint8', 'int16', 'uint16', 'int32', 'uint32', 'int64', 'uint64', 'float', 'double', 'string', 'datetime'];
+
+  function makeInput(cls, value) {
+    var inp = document.createElement('input');
+    inp.className = cls;
+    inp.value = value == null ? '' : value;
+    return inp;
+  }
+
+  function makeSelect(cls, values, current) {
+    var sel = document.createElement('select');
+    sel.className = cls;
+    for (var i = 0; i < values.length; i++) {
+      var o = document.createElement('option');
+      o.value = values[i];
+      o.text = values[i];
+      if (values[i] === current) o.selected = true;
+      sel.appendChild(o);
+    }
+    return sel;
+  }
+
   function renderTagRows() {
     var tb = $('tagRows');
-    tb.innerHTML = '';
+    while (tb.rows.length) tb.deleteRow(0);
     for (var i = 0; i < uiTags.length; i++) {
       var t = uiTags[i];
-      var tr = document.createElement('tr');
-      tr.setAttribute('data-idx', i);
-      tr.innerHTML =
-        '<td><input class="eDaName" value="' + esc(t.daName) + '"></td>' +
-        '<td><input class="eNodeId" value="' + esc(t.uaNodeId) + '"></td>' +
-        '<td><select class="eDaType">' + typeOptions(t.daType) + '</select></td>' +
-        '<td><select class="eAccess"><option' + (t.access === 'RO' ? ' selected' : '') + '>RO</option><option' + (t.access === 'RW' ? ' selected' : '') + '>RW</option></select></td>' +
-        '<td class="cVal">-</td><td class="cQual">-</td><td class="cStatus">-</td>' +
-        '<td><button class="delBtn">X</button></td>';
-      tb.appendChild(tr);
+      var tr = tb.insertRow(-1);
+      tr._idx = i;
+
+      var td = tr.insertCell(-1);
+      td.appendChild(makeInput('eDaName', t.daName));
+
+      td = tr.insertCell(-1);
+      td.appendChild(makeInput('eNodeId', t.uaNodeId));
+
+      td = tr.insertCell(-1);
+      td.appendChild(makeSelect('eDaType', DA_TYPES, t.daType));
+
+      td = tr.insertCell(-1);
+      td.appendChild(makeSelect('eAccess', ['RO', 'RW'], t.access));
+
+      td = tr.insertCell(-1); td.className = 'cVal'; td.appendChild(document.createTextNode('-'));
+      td = tr.insertCell(-1); td.className = 'cQual'; td.appendChild(document.createTextNode('-'));
+      td = tr.insertCell(-1); td.className = 'cStatus'; td.appendChild(document.createTextNode('-'));
+
+      td = tr.insertCell(-1);
+      var del = document.createElement('button');
+      del.className = 'delBtn';
+      del.appendChild(document.createTextNode('X'));
+      td.appendChild(del);
     }
     syncUiTagsFromDom();
     // hook events
@@ -227,7 +315,7 @@
         for (var s = 0; s < selects.length; s++) selects[s].onchange = syncUiTagsFromDom;
         var del = row.getElementsByTagName('button')[0];
         del.onclick = function () {
-          var idx = parseInt(row.getAttribute('data-idx'), 10);
+          var idx = row._idx;
           uiTags.splice(idx, 1);
           renderTagRows();
         };
@@ -235,19 +323,11 @@
     }
   }
 
-  function typeOptions(cur) {
-    var types = ['auto', 'bool', 'int8', 'uint8', 'int16', 'uint16', 'int32', 'uint32', 'int64', 'uint64', 'float', 'double', 'string', 'datetime'];
-    var h = '';
-    for (var i = 0; i < types.length; i++)
-      h += '<option' + (types[i] === cur ? ' selected' : '') + '>' + types[i] + '</option>';
-    return h;
-  }
-
   function syncUiTagsFromDom() {
     var rows = $('tagRows').getElementsByTagName('tr');
     for (var r = 0; r < rows.length; r++) {
-      var idx = parseInt(rows[r].getAttribute('data-idx'), 10);
-      if (isNaN(idx) || !uiTags[idx]) continue;
+      var idx = rows[r]._idx;
+      if (typeof idx !== 'number' || !uiTags[idx]) continue;
       var ins = rows[r].getElementsByTagName('input');
       var sels = rows[r].getElementsByTagName('select');
       uiTags[idx].daName = ins[0].value;
@@ -260,7 +340,7 @@
   function updateValues(tags) {
     var rows = $('tagRows').getElementsByTagName('tr');
     for (var r = 0; r < rows.length; r++) {
-      var idx = parseInt(rows[r].getAttribute('data-idx'), 10);
+      var idx = rows[r]._idx;
       var t = uiTags[idx];
       if (!t) continue;
       var found = null;
