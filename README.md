@@ -12,6 +12,11 @@ OPC UA серверу (без шифрования, `SecurityPolicy None`), пу
 | `build/UaGateway.exe` | OPC UA клиент + HTTP/веб-UI + IPC-клиент, запускает/перезапускает `LocalDaServer.exe` |
 | `build/LocalDaServer.exe` | Out-of-proc COM сервер OPC DA 2.05a (localhost) + IPC-сервер |
 | `web/` | Веб-интерфейс (ES5 + XHR, без внешних зависимостей) |
+| `register-com.cmd` | Регистрация COM-сервера: `LocalDaServer.exe /regserver` |
+| `unregister-com.cmd` | Удаление регистрации COM-сервера: `LocalDaServer.exe /unregserver` |
+| `start-gateway.cmd` | Запуск `UaGateway.exe` (из папки дистрибутива или из `build\`) |
+| `package-release.ps1` | Сборка готового дистрибутива `dist\OpcDaGateway-<версия>-win32.zip` |
+| `VERSION` | Версия текущего дистрибутива |
 | `src/common.*` | Логирование, время, UTF-8/UTF-16, файлы, Named Pipe клиент |
 | `src/uagateway.cpp` | UA клиент (open62541), подписки, HTTP API |
 | `src/localda.cpp` | COM OPC DA сервер, хранилище тегов, IPC-сервер |
@@ -79,6 +84,19 @@ powershell -ExecutionPolicy Bypass -File .\build.ps1
 `localda.cpp`, `uagateway.cpp`, линкует оба exe со статическими `libgcc`/`libstdc++`
 и копирует `web\` в `build\web\`. Флаги XP: `-D_WIN32_WINNT=0x0501 -DWINVER=0x0501 -D_WIN32_IE=0x0600`.
 
+Сборка готового дистрибутива (папка и zip в `dist\`):
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\package-release.ps1
+```
+
+`package-release.ps1` собирает `build\` (если не указан `-SkipBuild`) и формирует
+`dist\OpcDaGateway-<версия>-win32.zip` (версия берётся из `VERSION`). В архив входят
+`UaGateway.exe`, `LocalDaServer.exe`, `web\`, `config.example.json`, `README.md` и
+`.cmd`-хелперы. Оба exe собраны со статической линковкой и требуют только системных
+DLL Windows; **OPC Core Components Redistributable (x86) в архив не включается** —
+он должен быть установлен в системе заранее (см. «Требования»).
+
 Ручная сборка:
 
 ```powershell
@@ -102,6 +120,9 @@ COM-регистрация выполняется в `HKCU\Software\Classes` (п
 .\LocalDaServer.exe /regserver     # зарегистрировать CLSID и ProgID + проверить Core Components
 .\LocalDaServer.exe /unregserver   # удалить регистрацию
 ```
+
+В готовом дистрибутиве те же действия выполняют `register-com.cmd` и `unregister-com.cmd`
+(запускать из папки с exe), а запуск шлюза — `start-gateway.cmd`.
 
 CLSID: `{7B3A2F10-9C4E-4D6B-A1E2-5F8C3D7E9B21}`, ProgID `OpcDaGateway.LocalServer.1`.
 
