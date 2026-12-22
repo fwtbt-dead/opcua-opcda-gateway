@@ -413,7 +413,16 @@ static std::map<std::wstring, Tag*> g_tags;
 // can accept AddItems immediately instead of returning OPC_E_UNKNOWNITEMID.
 static void loadBundleTagsFromDisk() {
     if(g_configPath.empty()) return;
-    std::string tagsPath = gw::joinPath(gw::dirName(g_configPath), "tags.json");
+    std::string tagsFile = "tags.json";
+    std::string cfgTxt = gw::readTextFile(g_configPath);
+    if(!cfgTxt.empty()) {
+        try {
+            json cj = json::parse(cfgTxt);
+            if(cj.is_object()) tagsFile = cj.value("tagsFile", tagsFile);
+        } catch(...) {}
+    }
+    if(tagsFile.empty()) tagsFile = "tags.json";
+    std::string tagsPath = gw::joinPath(gw::dirName(g_configPath), tagsFile);
     std::string txt = gw::readTextFile(tagsPath);
     if(txt.empty()) return;
     try {

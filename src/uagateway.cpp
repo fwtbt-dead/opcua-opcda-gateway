@@ -1611,6 +1611,10 @@ static void migrateLegacyIfNeeded() {
             c.pipeName = "OpcDaGatewayIpc";
             c.tagsFile = "tags.json";
             c.da = DaInfo();
+            // Old single-server configs used webPort 8081, which is now the manager.
+            // Move the migrated bundle to the next free bundle port (8082).
+            if(c.webPort == g_httpPort || c.webPort < 1 || c.webPort > 65535)
+                c.webPort = nextFreePort(bundles);
             std::string dir = gw::joinPath(g_confDir, c.id);
             gw::ensureDir(dir);
             std::string jp = gw::joinPath(dir, "bundle.json");
