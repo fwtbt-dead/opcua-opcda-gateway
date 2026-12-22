@@ -26,9 +26,68 @@ std::string joinPath(const std::string& a, const std::string& b) {
     return a + "\\" + b;
 }
 
+std::string dirName(const std::string& path) {
+    size_t pos = path.find_last_of("\\/");
+    if(pos == std::string::npos) return std::string();
+    if(pos == 0) return path.substr(0, 1);
+    return path.substr(0, pos);
+}
+
+std::string baseName(const std::string& path) {
+    size_t pos = path.find_last_of("\\/");
+    if(pos == std::string::npos) return path;
+    return path.substr(pos + 1);
+}
+
+std::string fullPath(const std::string& path) {
+    if(path.empty()) return path;
+    char buf[MAX_PATH * 4];
+    DWORD n = GetFullPathNameA(path.c_str(), sizeof(buf), buf, NULL);
+    if(n == 0 || n >= sizeof(buf)) return path;
+    return std::string(buf, n);
+}
+
 void ensureDir(const std::string& path) {
     if(path.empty()) return;
     CreateDirectoryA(path.c_str(), NULL);
+}
+
+bool removeDirRecursive(const std::string& path) {
+    DWORD attr = GetFileAttributesA(path.c_str());
+    if(attr == INVALID_FILE_ATTRIBUTES) return true;
+    if(!(attr & FILE_ATTRIBUTE_DIRECTORY)) {
+        SetFileAttributesA(path.c_str(), FILE_ATTRIBUTE_NORMAL);
+        return DeleteFileA(path.c_str()) != 0;
+    }
+    SetFileAttributesA(path.c_str(), FILE_ATTRIBUTE_DIRECTORY);
+    WIN32_FIND_DATAA fd;
+    std::string pat = joinPath(path, "*");
+    HANDLE h = FindFirstFileA(pat.c_str(), &fd);
+    if(h != INVALID_HANDLE_VALUE) {
+        bool ok = true;
+        do {
+            if(strcmp(fd.cFileName, ".") == 0 || strcmp(fd.cFileName, "..") == 0) continue;
+            std::string child = joinPath(path, fd.cFileName);
+            if(!removeDirRecursive(child)) ok = false;
+        } while(FindNextFileA(h, &fd));
+        FindClose(h);
+        if(!ok) return false;
+    }
+    return RemoveDirectoryA(path.c_str()) != 0;
+}
+
+std::vector<std::string> listSubDirs(const std::string& path) {
+    std::vector<std::string> out;
+    WIN32_FIND_DATAA fd;
+    HANDLE h = FindFirstFileA(joinPath(path, "*").c_str(), &fd);
+    if(h == INVALID_HANDLE_VALUE) return out;
+    do {
+        if((fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) &&
+           strcmp(fd.cFileName, ".") != 0 && strcmp(fd.cFileName, "..") != 0)
+            out.push_back(fd.cFileName);
+    } while(FindNextFileA(h, &fd));
+    FindClose(h);
+    return out;
 }
 
 uint64_t nowUnixMs() {
@@ -167,6 +226,84 @@ WsaInit::~WsaInit() {
 
 const char* kPipeName() {
     return "\\\\.\\pipe\\OpcDaGatewayIpc";
+}
+
+std::string pipeFullPath(const std::string& pipeName) {
+    std::string n = pipeName.empty() ? std::string("OpcDaGatewayIpc") : pipeName;
+    return "\\\\.\\pipe\\" + n;
+}
+
+bool runProcessCapture(const std::string& cmdLine, const std::string& cwd,
+                       std::string& output, DWORD& exitCode, int timeoutMs) {
+    output.clear();
+    exitCode = 1;
+    SECURITY_ATTRIBUTES sa;
+    memset(&sa, 0, sizeof(sa));
+    sa.nLength = sizeof(sa);
+    sa.bInheritHandle = TRUE;
+    HANDLE rd = NULL, wr = NULL;
+    if(!CreatePipe(&rd, &wr, &sa, 0)) return false;
+    SetHandleInformation(rd, HANDLE_FLAG_INHERIT, 0);
+    STARTUPINFOA si;
+    memset(&si, 0, sizeof(si));
+    si.cb = sizeof(si);
+    si.dwFlags = STARTF_USESTDHANDLES | STARTF_USESHOWWINDOW;
+    si.wShowWindow = SW_HIDE;
+    si.hStdOutput = wr;
+    si.hStdError = wr;
+    si.hStdInput = GetStdHandle(STD_INPUT_HANDLE);
+    PROCESS_INFORMATION pi;
+    memset(&pi, 0, sizeof(pi));
+    std::string cmd = cmdLine;
+    BOOL ok = CreateProcessA(NULL, &cmd[0], NULL, NULL, TRUE,
+                             CREATE_NO_WINDOW, NULL, cwd.empty() ? NULL : cwd.c_str(), &si, &pi);
+    CloseHandle(wr);
+    if(!ok) {
+        CloseHandle(rd);
+        return false;
+    }
+    ULONGLONG start = GetTickCount();
+    bool done = false;
+    for(;;) {
+        DWORD avail = 0;
+        if(PeekNamedPipe(rd, NULL, 0, NULL, &avail, NULL) && avail > 0) {
+            char buf[4096];
+            DWORD want = avail > sizeof(buf) ? (DWORD)sizeof(buf) : avail;
+            DWORD got = 0;
+            if(ReadFile(rd, buf, want, &got, NULL) && got > 0) {
+                if(output.size() < 512 * 1024) output.append(buf, got);
+                continue;
+            }
+        }
+        DWORD w = WaitForSingleObject(pi.hProcess, 30);
+        if(w == WAIT_OBJECT_0) {
+            done = true;
+            // drain remaining output
+            for(;;) {
+                DWORD a2 = 0;
+                if(!PeekNamedPipe(rd, NULL, 0, NULL, &a2, NULL) || a2 == 0) break;
+                char buf[4096];
+                DWORD want = a2 > sizeof(buf) ? (DWORD)sizeof(buf) : a2;
+                DWORD got = 0;
+                if(!ReadFile(rd, buf, want, &got, NULL) || got == 0) break;
+                if(output.size() < 512 * 1024) output.append(buf, got);
+            }
+            break;
+        }
+        if(timeoutMs > 0 && (int)(GetTickCount() - start) >= timeoutMs) {
+            TerminateProcess(pi.hProcess, 124);
+            WaitForSingleObject(pi.hProcess, 1000);
+            break;
+        }
+    }
+    if(!done) TerminateProcess(pi.hProcess, 124);
+    DWORD ec = 1;
+    GetExitCodeProcess(pi.hProcess, &ec);
+    exitCode = ec;
+    CloseHandle(pi.hThread);
+    CloseHandle(pi.hProcess);
+    CloseHandle(rd);
+    return true;
 }
 
 PipeConn::PipeConn() : h_(INVALID_HANDLE_VALUE) {}

@@ -108,8 +108,18 @@ typedef struct {
 } OPCSERVERSTATUS;
 
 // ---------------- GUIDs ----------------
-static const CLSID CLSID_LocalDaServer =
+static const CLSID kDefaultClsid =
     {0x7b3a2f10, 0x9c4e, 0x4d6b, {0xa1, 0xe2, 0x5f, 0x8c, 0x3d, 0x7e, 0x9b, 0x21}};
+// Per-bundle identity (defaults preserve legacy single-server behavior).
+static CLSID g_clsid = kDefaultClsid;
+static std::string g_clsidStr = "{7B3A2F10-9C4E-4D6B-A1E2-5F8C3D7E9B21}";
+static std::string g_progId = "OpcDaGateway.LocalServer.1";
+static std::string g_displayName = "OpcDaGateway Local OPC DA Server";
+static std::string g_vendor = "OpcDaGateway";
+static std::string g_pipeName = "OpcDaGatewayIpc";
+static std::string g_bundleId;
+static std::string g_logFile;
+static std::string g_configPath;
 static const IID IID_IOPCServer =
     {0x39c13a4d, 0x011e, 0x11d0, {0x96, 0x75, 0x00, 0x20, 0xaf, 0xd8, 0xad, 0xb3}};
 static const IID IID_IOPCCommon =
@@ -223,10 +233,113 @@ struct IOPCDataCallback : public IUnknown {
 static std::string guidToStr(REFIID g) {
     char b[64];
     const unsigned char *p = (const unsigned char*)&g;
-    snprintf(b, sizeof(b), "%08lx-%04x-%04x-%02x%02x-%02x%02x%02x%02x%02x%02x",
+    snprintf(b, sizeof(b), "%08lX-%04X-%04X-%02X%02X-%02X%02X%02X%02X%02X%02X",
         (unsigned long)g.Data1, (unsigned)g.Data2, (unsigned)g.Data3,
         p[8], p[9], p[10], p[11], p[12], p[13], p[14], p[15]);
     return b;
+}
+static std::string clsidToBraced(REFIID g) { return "{" + guidToStr(g) + "}"; }
+
+static void logAll(const char* level, const std::string& msg) {
+    if(!g_logFile.empty()) gw::logMsg(level, msg);
+    else fprintf(stderr, "%s: %s\n", level, msg.c_str());
+}
+
+// Named pipes are global, so a gateway running as a service (session 0) and an OPC
+// client in an interactive session (session 1+) must not share the same pipe name:
+// each session gets its own LocalDaServer process (COM activates per-session servers).
+// The gateway scans the same session suffixes and broadcasts updates to all of them.
+static DWORD currentSessionId() {
+    typedef BOOL (WINAPI *PFN_ProcessIdToSessionId)(DWORD, DWORD*);
+    static PFN_ProcessIdToSessionId fn = NULL;
+    static bool resolved = false;
+    if(!resolved) {
+        resolved = true;
+        HMODULE k32 = GetModuleHandleA("kernel32.dll");
+        if(k32) fn = (PFN_ProcessIdToSessionId)GetProcAddress(k32, "ProcessIdToSessionId");
+    }
+    DWORD sid = 0;
+    if(fn && fn(GetCurrentProcessId(), &sid)) return sid;
+    return 0;
+}
+
+static std::string sessionSuffix() {
+    return "_s" + std::to_string((unsigned long)currentSessionId());
+}
+
+// Allow the gateway service (SYSTEM) and interactive users to connect to this pipe.
+// Default pipe DACLs are usually sufficient, but an explicit DACL avoids surprises
+// on Windows 10 where services and users live in different sessions.
+static SECURITY_ATTRIBUTES* pipeSecurityAttributes() {
+    typedef BOOL (WINAPI *PFN_ConvertStringSecurityDescriptorToSecurityDescriptorA)
+        (LPCSTR, DWORD, PSECURITY_DESCRIPTOR*, PULONG);
+    static SECURITY_ATTRIBUTES sa;
+    static PSECURITY_DESCRIPTOR sd = NULL;
+    static bool tried = false;
+    if(!tried) {
+        tried = true;
+        HMODULE adv = GetModuleHandleA("advapi32.dll");
+        PFN_ConvertStringSecurityDescriptorToSecurityDescriptorA fn = adv ?
+            (PFN_ConvertStringSecurityDescriptorToSecurityDescriptorA)
+                GetProcAddress(adv, "ConvertStringSecurityDescriptorToSecurityDescriptorA") : NULL;
+        if(fn) {
+            // SYSTEM, Builtin Administrators, Authenticated Users: full control.
+            if(!fn("D:(A;;GA;;;SY)(A;;GA;;;BA)(A;;GA;;;AU)", 1, &sd, NULL)) sd = NULL;
+        }
+        if(sd) {
+            sa.nLength = sizeof(sa);
+            sa.lpSecurityDescriptor = sd;
+            sa.bInheritHandle = FALSE;
+        }
+    }
+    return sd ? &sa : NULL;
+}
+
+// Loads per-bundle DA identity/pipe/log settings from bundle.json (falls back to legacy defaults).
+static void loadBundleIdentity(const std::string& cfgPath) {
+    g_configPath = cfgPath;
+    if(cfgPath.empty()) {
+        g_logFile = gw::joinPath(gw::joinPath(gw::exeDir(), "logs"), "localda.log");
+        return;
+    }
+    std::string txt = gw::readTextFile(cfgPath);
+    std::string exeDir = gw::exeDir();
+    bool modern = false;
+    try {
+        if(!txt.empty()) {
+            json j = json::parse(txt);
+            if(j.is_object()) {
+                g_bundleId = j.value("id", "");
+                std::string pn = j.value("pipeName", "");
+                if(!pn.empty()) g_pipeName = pn;
+                if(j.contains("da") && j["da"].is_object()) {
+                    modern = true;
+                    const json& d = j["da"];
+                    std::string sClsid = d.value("clsid", "");
+                    if(!sClsid.empty()) {
+                        CLSID parsed;
+                        std::wstring w = gw::utf8ToWide(sClsid);
+                        if(SUCCEEDED(CLSIDFromString(w.c_str(), &parsed))) {
+                            g_clsid = parsed;
+                            g_clsidStr = clsidToBraced(g_clsid);
+                        }
+                    }
+                    std::string pid = d.value("progId", "");
+                    if(!pid.empty()) g_progId = pid;
+                    std::string dn = d.value("displayName", "");
+                    if(!dn.empty()) g_displayName = dn;
+                    std::string ven = d.value("vendor", "");
+                    if(!ven.empty()) g_vendor = ven;
+                }
+            }
+        }
+    } catch(...) {}
+    if(!modern && g_bundleId.empty()) g_bundleId = "default";
+    if(g_bundleId.empty()) g_bundleId = "default";
+    std::string logDir = gw::joinPath(gw::joinPath(exeDir, "logs"), g_bundleId);
+    gw::ensureDir(gw::joinPath(exeDir, "logs"));
+    gw::ensureDir(logDir);
+    g_logFile = gw::joinPath(logDir, "localdaserver.log");
 }
 
 static LPWSTR allocTaskWide(const std::wstring& s) {
@@ -295,6 +408,47 @@ struct Tag {
 static std::mutex g_tagsMtx;
 static std::map<std::wstring, Tag*> g_tags;
 
+// Preload configured tags from tags.json next to bundle.json so a COM-activated
+// LocalDaServer (e.g. started by Matrikon before the gateway service connects)
+// can accept AddItems immediately instead of returning OPC_E_UNKNOWNITEMID.
+static void loadBundleTagsFromDisk() {
+    if(g_configPath.empty()) return;
+    std::string tagsPath = gw::joinPath(gw::dirName(g_configPath), "tags.json");
+    std::string txt = gw::readTextFile(tagsPath);
+    if(txt.empty()) return;
+    try {
+        json j = json::parse(txt);
+        if(!j.is_object() || !j.contains("tags") || !j["tags"].is_array()) return;
+        const json& arr = j["tags"];
+        size_t loaded = 0;
+        {
+            std::lock_guard<std::mutex> lk(g_tagsMtx);
+            for(size_t i = 0; i < arr.size(); i++) {
+                const json& t = arr[i];
+                std::string daName = t.value("daName", "");
+                if(daName.empty()) continue;
+                std::wstring wname = gw::utf8ToWide(daName);
+                Tag* tag = new Tag();
+                tag->nameUtf8 = daName;
+                tag->targetType = varTypeFromName(t.value("daType", "auto"));
+                std::string acc = t.value("access", "RO");
+                tag->writable = (acc == "RW" || acc == "rw");
+                std::map<std::wstring, Tag*>::iterator it = g_tags.find(wname);
+                if(it != g_tags.end()) {
+                    delete it->second;
+                    it->second = tag;
+                } else {
+                    g_tags[wname] = tag;
+                }
+                loaded++;
+            }
+        }
+        if(loaded > 0) logAll("INFO", "Preloaded " + std::to_string(loaded) + " tags from " + tagsPath);
+    } catch(...) {
+        logAll("WARN", "Failed to parse tags file " + tagsPath);
+    }
+}
+
 static VARTYPE canonicalTypeOf(const Tag* t) {
     if(t->targetType != VT_EMPTY) return t->targetType;
     if(t->value.vt != VT_EMPTY && t->value.vt != VT_NULL) return t->value.vt;
@@ -304,8 +458,15 @@ static DWORD accessOf(const Tag* t) {
     return OPC_READABLE | (t->writable ? OPC_WRITEABLE : 0);
 }
 
+static bool isSupportedVartype(VARTYPE vt) {
+    return vt == VT_BOOL || vt == VT_I1 || vt == VT_UI1 || vt == VT_I2 || vt == VT_UI2 ||
+           vt == VT_I4 || vt == VT_UI4 || vt == VT_I8 || vt == VT_UI8 ||
+           vt == VT_R4 || vt == VT_R8 || vt == VT_BSTR || vt == VT_DATE;
+}
+
 static bool makeVariantFromJson(const json& val, const std::string& vtypeRaw, VARIANT& out) {
     VariantInit(&out);
+    if(val.is_null()) return true; // VT_EMPTY = no value yet
     std::string vt = gw::toLower(gw::trim(vtypeRaw));
     try {
         if(vt == "bool" || vt == "boolean") {
@@ -361,19 +522,41 @@ static bool makeVariantFromJson(const json& val, const std::string& vtypeRaw, VA
     }
 }
 
+static void makeDefaultVariant(VARTYPE vt, VARIANT& out) {
+    VariantInit(&out);
+    switch(vt) {
+        case VT_BOOL: out.vt = VT_BOOL; out.boolVal = VARIANT_FALSE; break;
+        case VT_I1: out.vt = VT_I1; out.cVal = 0; break;
+        case VT_UI1: out.vt = VT_UI1; out.bVal = 0; break;
+        case VT_I2: out.vt = VT_I2; out.iVal = 0; break;
+        case VT_UI2: out.vt = VT_UI2; out.uiVal = 0; break;
+        case VT_I4: out.vt = VT_I4; out.lVal = 0; break;
+        case VT_UI4: out.vt = VT_UI4; out.ulVal = 0; break;
+        case VT_I8: out.vt = VT_I8; out.llVal = 0; break;
+        case VT_UI8: out.vt = VT_UI8; out.ullVal = 0; break;
+        case VT_R4: out.vt = VT_R4; out.fltVal = 0.0f; break;
+        case VT_R8: out.vt = VT_R8; out.dblVal = 0.0; break;
+        case VT_DATE: out.vt = VT_DATE; out.date = 0.0; break;
+        case VT_BSTR: out.vt = VT_BSTR; out.bstrVal = allocBstr(L""); break;
+        default: break;
+    }
+}
+
 static bool tagSnapshot(const std::wstring& name, VARIANT* outVal, WORD* outQuality,
                         FILETIME* outTs, VARTYPE* outCanon, DWORD* outAccess) {
     std::lock_guard<std::mutex> lk(g_tagsMtx);
     std::map<std::wstring, Tag*>::iterator it = g_tags.find(name);
     if(it == g_tags.end()) return false;
     Tag* t = it->second;
+    VARTYPE canon = canonicalTypeOf(t);
     if(outVal) {
         VariantInit(outVal);
         if(t->value.vt != VT_EMPTY) VariantCopy(outVal, (VARIANT*)&t->value);
+        else makeDefaultVariant(canon, *outVal);
     }
     if(outQuality) *outQuality = t->quality;
     if(outTs) *outTs = t->ts;
-    if(outCanon) *outCanon = canonicalTypeOf(t);
+    if(outCanon) *outCanon = canon;
     if(outAccess) *outAccess = accessOf(t);
     return true;
 }
@@ -450,14 +633,18 @@ public:
     }
 };
 
+struct Group;
+static void groupOnSinkAdvised(Group* g);
+
 class ConnectionPoint : public IConnectionPoint {
     LONG ref_;
     std::mutex mtx_;
     std::map<DWORD, IOPCDataCallback*> sinks_;
     DWORD nextCookie_;
     IConnectionPointContainer* container_;
+    Group* owner_;
 public:
-    explicit ConnectionPoint(IConnectionPointContainer* c) : ref_(1), nextCookie_(1), container_(c) {}
+    ConnectionPoint(Group* owner, IConnectionPointContainer* c) : ref_(1), nextCookie_(1), container_(c), owner_(owner) {}
     virtual ~ConnectionPoint() {
         for(std::map<DWORD, IOPCDataCallback*>::iterator i = sinks_.begin(); i != sinks_.end(); ++i)
             if(i->second) i->second->Release();
@@ -492,11 +679,16 @@ public:
         IOPCDataCallback *sink = NULL;
         HRESULT hr = pUnkSink->QueryInterface(IID_IOPCDataCallback, (void**)&sink);
         if(FAILED(hr) || !sink) return CONNECT_E_CANNOTCONNECT;
-        std::lock_guard<std::mutex> lk(mtx_);
-        DWORD cookie = nextCookie_++;
-        if(nextCookie_ == 0) nextCookie_ = 1;
-        sinks_[cookie] = sink;
-        *pdwCookie = cookie;
+        {
+            std::lock_guard<std::mutex> lk(mtx_);
+            DWORD cookie = nextCookie_++;
+            if(nextCookie_ == 0) nextCookie_ = 1;
+            sinks_[cookie] = sink;
+            *pdwCookie = cookie;
+            logAll("INFO", "IOPCDataCallback advised, cookie=" + std::to_string((unsigned long)cookie));
+        }
+        // OPC DA servers are expected to provide an initial snapshot once a callback is advised.
+        if(owner_) groupOnSinkAdvised(owner_);
         return S_OK;
     }
     HRESULT STDMETHODCALLTYPE Unadvise(DWORD dwCookie) {
@@ -505,6 +697,7 @@ public:
         if(it == sinks_.end()) return CONNECT_E_NOCONNECTION;
         if(it->second) it->second->Release();
         sinks_.erase(it);
+        logAll("INFO", "IOPCDataCallback unadvised, cookie=" + std::to_string((unsigned long)dwCookie));
         return S_OK;
     }
     HRESULT STDMETHODCALLTYPE EnumConnections(IEnumConnections **ppEnum) {
@@ -522,8 +715,6 @@ public:
 };
 
 // ---------------- group / server ----------------
-struct Group;
-
 struct NotifyItem {
     OPCHANDLE clientHandle;
     std::wstring tagName;
@@ -554,15 +745,16 @@ struct Group : public IOPCItemMgt, public IOPCGroupStateMgt, public IOPCSyncIO,
     std::map<OPCHANDLE, Item> items;
     ConnectionPoint cp;
     bool asyncEnabled;
+    std::atomic<int> notifyLogged;
 
     Group(OPCHANDLE sh, LPCWSTR nm, BOOL act, DWORD rate, OPCHANDLE ch, LONG tb, FLOAT db, DWORD lc)
         : refCount(1), serverHandle(sh), clientHandle(ch), active(act != FALSE),
           updateRate(rate ? rate : 100), timeBias(tb), deadband(db), lcid(lc),
-          nextItemHandle(1), cp(this), asyncEnabled(true) {
+          nextItemHandle(1), cp(this, this), asyncEnabled(true), notifyLogged(0) {
         if(nm) name = nm;
     }
     virtual ~Group() {}
-    void deliver(const std::vector<NotifyItem>& list);
+    void deliver(const std::vector<NotifyItem>& list, DWORD transId = 0);
     std::vector<NotifyItem> collectLocked(const std::wstring* onlyTag,
         const std::vector<OPCHANDLE>* onlyHandles);
 
@@ -641,10 +833,27 @@ static void notifyTagChanged(const std::wstring& wname) {
     }
 }
 
-void Group::deliver(const std::vector<NotifyItem>& list) {
+static void groupOnSinkAdvised(Group* g) {
+    if(!g) return;
+    std::vector<NotifyItem> list;
+    {
+        std::lock_guard<std::mutex> lk(g->mtx);
+        list = g->collectLocked(NULL, NULL);
+    }
+    if(!list.empty()) {
+        logAll("INFO", "Initial snapshot after advise: group='" + gw::wideToUtf8(g->name) +
+                "' items=" + std::to_string((unsigned long)list.size()));
+        g->deliver(list);
+    }
+}
+
+void Group::deliver(const std::vector<NotifyItem>& list, DWORD transId) {
     if(list.empty()) return;
     std::vector<IOPCDataCallback*> sinks = cp.snapshotSinks();
     if(sinks.empty()) return;
+    OPCHANDLE hGroupClient = clientHandle; // OPC callback hGroup MUST be the client group handle
+    int logNo = notifyLogged.fetch_add(1);
+    std::string gname; { gname = gw::wideToUtf8(name); }
     for(size_t si = 0; si < sinks.size(); si++) {
         IOPCDataCallback* sink = sinks[si];
         DWORD count = (DWORD)list.size();
@@ -675,7 +884,12 @@ void Group::deliver(const std::vector<NotifyItem>& list) {
             }
             vals[i] = v;
         }
-        sink->OnDataChange(0, serverHandle, S_OK, S_OK, count,
+        if(logNo < 5) {
+            logAll("INFO", "OnDataChange group='" + gname + "' clientHGroup=" + std::to_string((unsigned long)hGroupClient) +
+                    " transId=" + std::to_string((unsigned long)transId) + " items=" + std::to_string((unsigned long)count) +
+                    " firstQuality=" + std::to_string((unsigned long)(count ? quals[0] : 0)));
+        }
+        sink->OnDataChange(transId, hGroupClient, S_OK, S_OK, count,
             count ? &ch[0] : NULL, count ? &vals[0] : NULL,
             count ? &quals[0] : NULL, count ? &times[0] : NULL, count ? &errs[0] : NULL);
         for(DWORD i = 0; i < count; i++) VariantClear(&vals[i]);
@@ -757,21 +971,40 @@ HRESULT Group::AddItems(DWORD dwCount, OPCITEMDEF *pItemArray,
                 errs[i] = OPC_E_UNKNOWNITEMID;
                 continue;
             }
+            VARTYPE req = pItemArray[i].vtRequestedDataType;
+            if(req != VT_EMPTY && !isSupportedVartype(req)) {
+                res[i].hServer = 0;
+                res[i].vtCanonicalDataType = VT_EMPTY;
+                res[i].dwAccessRights = 0;
+                res[i].dwBlobSize = 0;
+                res[i].pBlob = NULL;
+                errs[i] = OPC_E_BADTYPE;
+                continue;
+            }
             Item itm;
             itm.serverHandle = nextItemHandle++;
             itm.clientHandle = pItemArray[i].hClient;
             itm.tagName = itemId ? itemId : L"";
             itm.active = pItemArray[i].bActive != FALSE;
-            itm.requestedType = pItemArray[i].vtRequestedDataType;
+            itm.requestedType = req;
             items[itm.serverHandle] = itm;
             res[i].hServer = itm.serverHandle;
-            res[i].vtCanonicalDataType = (itm.requestedType != VT_EMPTY) ? itm.requestedType : canon;
+            res[i].vtCanonicalDataType = canon;
             res[i].dwAccessRights = access;
             res[i].dwBlobSize = 0;
             res[i].pBlob = NULL;
             errs[i] = S_OK;
             if(itm.active) activated.push_back(itm.serverHandle);
         }
+    }
+    {
+        std::string info = "AddItems group='" + gw::wideToUtf8(name) + "' count=" + std::to_string((unsigned long)dwCount) + " names=";
+        for(DWORD i = 0; i < dwCount && i < 8; i++) {
+            if(i) info += ",";
+            info += (pItemArray[i].szItemID ? gw::wideToUtf8(pItemArray[i].szItemID) : "<null>");
+            if(FAILED(errs[i])) { char b[32]; snprintf(b, sizeof(b), "(err=0x%08lX)", (unsigned long)errs[i]); info += b; }
+        }
+        logAll("INFO", info);
     }
     *ppAddResults = res; *ppErrors = errs;
     if(!activated.empty()) {
@@ -1003,6 +1236,7 @@ HRESULT Group::Read(OPCDATASOURCE, DWORD dwCount, OPCHANDLE *phServer,
             errs[i] = S_OK;
         }
     }
+    logAll("INFO", "Sync Read count=" + std::to_string((unsigned long)dwCount));
     *ppItemValues = states; *ppErrors = errs;
     return S_OK;
 }
@@ -1044,7 +1278,7 @@ HRESULT Group::Write(DWORD dwCount, OPCHANDLE *phServer, VARIANT *pItemValues, H
     return S_OK;
 }
 
-HRESULT Group::Read(DWORD dwCount, OPCHANDLE *phServer, DWORD,
+HRESULT Group::Read(DWORD dwCount, OPCHANDLE *phServer, DWORD dwTransactionID,
         DWORD *pdwCancelID, HRESULT **ppErrors) {
     if(!ppErrors) return E_POINTER;
     *ppErrors = NULL;
@@ -1053,8 +1287,10 @@ HRESULT Group::Read(DWORD dwCount, OPCHANDLE *phServer, DWORD,
     HRESULT *errs = NULL;
     if(FAILED(allocErrors(dwCount, &errs))) return E_OUTOFMEMORY;
     std::vector<NotifyItem> list;
+    OPCHANDLE hGroupClient = 0;
     {
         std::lock_guard<std::mutex> lk(mtx);
+        hGroupClient = clientHandle;
         for(DWORD i = 0; i < dwCount; i++) {
             std::map<OPCHANDLE, Item>::iterator it = items.find(phServer[i]);
             if(it == items.end()) { errs[i] = OPC_E_INVALIDHANDLE; continue; }
@@ -1065,6 +1301,9 @@ HRESULT Group::Read(DWORD dwCount, OPCHANDLE *phServer, DWORD,
     }
     *ppErrors = errs;
     if(list.empty()) return S_OK;
+    logAll("INFO", "Async Read transId=" + std::to_string((unsigned long)dwTransactionID) +
+            " clientHGroup=" + std::to_string((unsigned long)hGroupClient) +
+            " items=" + std::to_string((unsigned long)list.size()));
     std::vector<IOPCDataCallback*> sinks = cp.snapshotSinks();
     for(size_t si = 0; si < sinks.size(); si++) {
         IOPCDataCallback* sink = sinks[si];
@@ -1087,7 +1326,7 @@ HRESULT Group::Read(DWORD dwCount, OPCHANDLE *phServer, DWORD,
             }
             vals[i] = v; quals[i] = q; times[i] = ts;
         }
-        sink->OnReadComplete(0, serverHandle, S_OK, S_OK, count,
+        sink->OnReadComplete(dwTransactionID, hGroupClient, S_OK, S_OK, count,
             count ? &ch[0] : NULL, count ? &vals[0] : NULL,
             count ? &quals[0] : NULL, count ? &times[0] : NULL, count ? &rerrs[0] : NULL);
         for(DWORD i = 0; i < count; i++) VariantClear(&vals[i]);
@@ -1097,7 +1336,7 @@ HRESULT Group::Read(DWORD dwCount, OPCHANDLE *phServer, DWORD,
 }
 
 HRESULT Group::Write(DWORD dwCount, OPCHANDLE *phServer, VARIANT *pItemValues,
-        DWORD, DWORD *pdwCancelID, HRESULT **ppErrors) {
+        DWORD dwTransactionID, DWORD *pdwCancelID, HRESULT **ppErrors) {
     if(pdwCancelID) *pdwCancelID = 0;
     HRESULT *errs = NULL;
     HRESULT hr = Write(dwCount, phServer, pItemValues, &errs);
@@ -1106,29 +1345,33 @@ HRESULT Group::Write(DWORD dwCount, OPCHANDLE *phServer, VARIANT *pItemValues,
     if(!asyncEnabled) return S_OK;
     std::vector<IOPCDataCallback*> sinks = cp.snapshotSinks();
     std::vector<OPCHANDLE> ch(dwCount);
+    OPCHANDLE hGroupClient = 0;
     {
         std::lock_guard<std::mutex> lk(mtx);
+        hGroupClient = clientHandle;
         for(DWORD i = 0; i < dwCount; i++) {
             std::map<OPCHANDLE, Item>::iterator it = items.find(phServer[i]);
             ch[i] = (it != items.end()) ? it->second.clientHandle : 0;
         }
     }
     for(size_t si = 0; si < sinks.size(); si++) {
-        sinks[si]->OnWriteComplete(0, serverHandle, S_OK, dwCount,
+        sinks[si]->OnWriteComplete(dwTransactionID, hGroupClient, S_OK, dwCount,
             dwCount ? &ch[0] : NULL, dwCount ? errs : NULL);
         sinks[si]->Release();
     }
     return S_OK;
 }
 
-HRESULT Group::Refresh2(OPCDATASOURCE, DWORD, DWORD *pdwCancelID) {
+HRESULT Group::Refresh2(OPCDATASOURCE, DWORD dwTransactionID, DWORD *pdwCancelID) {
     if(pdwCancelID) *pdwCancelID = 0;
     std::vector<NotifyItem> list;
     {
         std::lock_guard<std::mutex> lk(mtx);
         list = collectLocked(NULL, NULL);
     }
-    deliver(list);
+    logAll("INFO", "Refresh2 transId=" + std::to_string((unsigned long)dwTransactionID) +
+            " items=" + std::to_string((unsigned long)list.size()));
+    deliver(list, dwTransactionID);
     return S_OK;
 }
 HRESULT Group::Cancel2(DWORD) { return S_OK; }
@@ -1235,6 +1478,9 @@ HRESULT DaServer::AddGroup(LPCWSTR szName, BOOL bActive, DWORD dwRequestedUpdate
     if(!ppUnk) return E_POINTER;
     *ppUnk = NULL;
     if(!szName) return E_INVALIDARG;
+    logAll("INFO", std::string("AddGroup name='") + gw::wideToUtf8(szName) + "' clientGroup=" +
+            std::to_string((unsigned long)hClientGroup) + " rate=" + std::to_string((unsigned long)dwRequestedUpdateRate) +
+            " active=" + (bActive ? "1" : "0"));
     OPCHANDLE handle;
     {
         std::lock_guard<std::mutex> lk(g_groupsMtx);
@@ -1326,7 +1572,7 @@ HRESULT DaServer::GetStatus(OPCSERVERSTATUS **ppServerStatus) {
     st->wMajorVersion = 2;
     st->wMinorVersion = 5;
     st->wBuildNumber = 1;
-    st->szVendorInfo = allocTaskStr("OpcDaGateway Local OPC DA Server");
+    st->szVendorInfo = allocTaskStr(g_vendor + " (" + g_displayName + ")");
     *ppServerStatus = st;
     return S_OK;
 }
@@ -1350,7 +1596,6 @@ HRESULT DaServer::CreateGroupEnumerator(OPCENUMSCOPE, REFIID, LPUNKNOWN *ppUnk) 
 }
 
 HRESULT DaServer::SetLocaleID(LCID dwLcid) {
-    if(dwLcid != 0x0409 && dwLcid != 0x0419) return E_INVALIDARG;
     std::lock_guard<std::mutex> lk(stateMtx);
     lcid = dwLcid;
     return S_OK;
@@ -1464,6 +1709,8 @@ static std::mutex g_pipeWriteMtx;
 static std::atomic<HANDLE> g_clientPipe(INVALID_HANDLE_VALUE);
 static std::mutex g_statsMtx;
 static bool g_uaConnected = false;
+static std::mutex g_updLogMtx;
+static std::map<std::string, std::string> g_lastUpdSig;
 
 static bool ipcWriteLine(const std::string& line) {
     std::lock_guard<std::mutex> lk(g_pipeWriteMtx);
@@ -1500,8 +1747,11 @@ static bool handleIpcLine(const std::string& line) {
         json r;
         r["type"] = "hello_ack";
         r["version"] = 1;
-        r["server"] = "OpcDaGateway LocalDaServer";
+        r["server"] = g_displayName;
+        r["bundle"] = g_bundleId;
+        r["pid"] = (unsigned long)GetCurrentProcessId();
         ipcWriteLine(r.dump());
+        logAll("INFO", "IPC hello from " + std::string(g_displayName) + " (bundle=" + g_bundleId + ")");
     } else if(type == "set_config") {
         std::set<std::wstring> wanted;
         if(j.contains("tags") && j["tags"].is_array()) {
@@ -1541,7 +1791,13 @@ static bool handleIpcLine(const std::string& line) {
         }
         json extra; extra["count"] = (int)wanted.size();
         sendAck("set_config", extra);
-        gw::logInfo("LocalDaServer: config applied, tags=" + std::to_string(wanted.size()));
+        std::string tagList;
+        for(std::set<std::wstring>::iterator wi = wanted.begin(); wi != wanted.end(); ++wi) {
+            if(!tagList.empty()) tagList += ", ";
+            tagList += gw::wideToUtf8(*wi);
+            if(tagList.size() > 200) { tagList += "..."; break; }
+        }
+        logAll("INFO", "IPC set_config: tags=" + std::to_string(wanted.size()) + " [" + tagList + "]");
     } else if(type == "tag_update") {
         std::set<std::string> changedNames;
         if(j.contains("updates") && j["updates"].is_array()) {
@@ -1556,6 +1812,23 @@ static bool handleIpcLine(const std::string& line) {
                 bool changed = false;
                 setTagUpdate(daName, vtype, val, quality, ts, changed);
                 if(changed) changedNames.insert(daName);
+                std::string sig = vtype + "|" + std::to_string(quality);
+                bool logIt = false;
+                {
+                    std::lock_guard<std::mutex> lk(g_updLogMtx);
+                    std::map<std::string, std::string>::iterator li = g_lastUpdSig.find(daName);
+                    if(li == g_lastUpdSig.end() || li->second != sig) {
+                        g_lastUpdSig[daName] = sig;
+                        logIt = true;
+                    }
+                }
+                if(logIt) {
+                    std::string vs = val.is_null() ? "null" : val.dump();
+                    if(vs.size() > 80) vs = vs.substr(0, 77) + "...";
+                    logAll("INFO", "IPC tag_update '" + daName + "' vtype=" + vtype +
+                            " quality=" + std::to_string(quality) + " value=" + vs +
+                            " ts=" + std::to_string((unsigned long long)ts));
+                }
             }
         }
         for(std::set<std::string>::iterator it = changedNames.begin(); it != changedNames.end(); ++it)
@@ -1578,10 +1851,14 @@ static bool handleIpcLine(const std::string& line) {
 
 static void pipeServerThread() {
     CoInitializeEx(NULL, COINIT_MULTITHREADED);
+    std::string pipeName = g_pipeName + sessionSuffix();
+    std::string pipePath = gw::pipeFullPath(pipeName);
+    SECURITY_ATTRIBUTES* sa = pipeSecurityAttributes();
+    logAll("INFO", "IPC pipe server starting on " + pipePath);
     while(g_running) {
-        HANDLE h = CreateNamedPipeA(gw::kPipeName(), PIPE_ACCESS_DUPLEX,
+        HANDLE h = CreateNamedPipeA(pipePath.c_str(), PIPE_ACCESS_DUPLEX,
             PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT,
-            PIPE_UNLIMITED_INSTANCES, 65536, 65536, 0, NULL);
+            PIPE_UNLIMITED_INSTANCES, 65536, 65536, 0, sa);
         if(h == INVALID_HANDLE_VALUE) { Sleep(500); continue; }
         BOOL connected = ConnectNamedPipe(h, NULL);
         if(!connected && GetLastError() != ERROR_PIPE_CONNECTED) {
@@ -1590,6 +1867,7 @@ static void pipeServerThread() {
             continue;
         }
         g_clientPipe.store(h);
+        logAll("INFO", "IPC client connected on " + pipePath);
         std::string rbuf;
         while(g_running) {
             HANDLE ch = g_clientPipe.load();
@@ -1612,7 +1890,7 @@ static void pipeServerThread() {
         }
         g_clientPipe.store(INVALID_HANDLE_VALUE);
         CloseHandle(h);
-        gw::logWarn("LocalDaServer: IPC client disconnected");
+        logAll("WARN", "IPC client disconnected");
     }
     CoUninitialize();
 }
@@ -1628,8 +1906,6 @@ static void heartbeatThread() {
 }
 
 // ---------------- registration (machine-wide HKLM; HKCU only by request) ----------------
-static const char* kClsidStr = "{7B3A2F10-9C4E-4D6B-A1E2-5F8C3D7E9B21}";
-static const char* kProgId = "OpcDaGateway.LocalServer.1";
 static const char* kCatOpcDa10 = "{63D5F430-CFE4-11D1-B2C8-0060083BA1FB}";
 static const char* kCatOpcDa20 = "{63D5F432-CFE4-11D1-B2C8-0060083BA1FB}";
 static LONG g_lastRegError = ERROR_SUCCESS;
@@ -1793,11 +2069,19 @@ static void checkCoreComponents() {
     }
 }
 
+static std::string registrationCommandLine(const std::string& exePath) {
+    std::string cmd = "\"" + exePath + "\"";
+    if(!g_configPath.empty()) cmd += " --config \"" + g_configPath + "\"";
+    return cmd;
+}
+
 static bool writeRegistration(HKEY root, const std::vector<REGSAM>& views,
                               const std::string& exePath, bool add) {
-    std::string clsidPath = std::string("Software\\Classes\\CLSID\\") + kClsidStr;
-    std::string progPath = std::string("Software\\Classes\\") + kProgId;
-    std::string appIdPath = std::string("Software\\Classes\\AppID\\") + kClsidStr;
+    const std::string& clsidStr = g_clsidStr;
+    const std::string& progId = g_progId;
+    std::string clsidPath = std::string("Software\\Classes\\CLSID\\") + clsidStr;
+    std::string progPath = std::string("Software\\Classes\\") + progId;
+    std::string appIdPath = std::string("Software\\Classes\\AppID\\") + clsidStr;
     std::string cat10Path = std::string("Software\\Classes\\Component Categories\\") + kCatOpcDa10;
     std::string cat20Path = std::string("Software\\Classes\\Component Categories\\") + kCatOpcDa20;
     std::string impl10Path = clsidPath + "\\Implemented Categories\\" + kCatOpcDa10;
@@ -1812,16 +2096,16 @@ static bool writeRegistration(HKEY root, const std::vector<REGSAM>& views,
             continue;
         }
         bool one = true;
-        one &= setRegStr(root, clsidPath, NULL, "OpcDaGateway Local OPC DA Server", v);
-        one &= setRegStr(root, clsidPath + "\\LocalServer32", NULL, "\"" + exePath + "\"", v);
-        one &= setRegStr(root, clsidPath + "\\ProgID", NULL, kProgId, v);
-        one &= setRegStr(root, clsidPath + "\\AppID", NULL, kClsidStr, v);
+        one &= setRegStr(root, clsidPath, NULL, g_displayName, v);
+        one &= setRegStr(root, clsidPath + "\\LocalServer32", NULL, registrationCommandLine(exePath), v);
+        one &= setRegStr(root, clsidPath + "\\ProgID", NULL, progId, v);
+        one &= setRegStr(root, clsidPath + "\\AppID", NULL, clsidStr, v);
         one &= createRegKey(root, impl10Path, v);
         one &= createRegKey(root, impl20Path, v);
-        one &= setRegStr(root, progPath, NULL, "OpcDaGateway Local OPC DA Server", v);
-        one &= setRegStr(root, progPath + "\\CLSID", NULL, kClsidStr, v);
-        one &= setRegStr(root, progPath + "\\OPC\\Vendor", NULL, "OpcDaGateway", v);
-        one &= setRegStr(root, appIdPath, NULL, "OpcDaGateway Local OPC DA Server", v);
+        one &= setRegStr(root, progPath, NULL, g_displayName, v);
+        one &= setRegStr(root, progPath + "\\CLSID", NULL, clsidStr, v);
+        one &= setRegStr(root, progPath + "\\OPC\\Vendor", NULL, g_vendor, v);
+        one &= setRegStr(root, appIdPath, NULL, g_displayName, v);
         // OPCEnum enumerates servers by these OPC DA component categories.
         one &= setRegStr(root, cat10Path, NULL, "OPC Data Access Servers Version 1.0", v);
         one &= setRegStr(root, cat20Path, NULL, "OPC Data Access Servers Version 2.0", v);
@@ -1831,6 +2115,29 @@ static bool writeRegistration(HKEY root, const std::vector<REGSAM>& views,
         }
     }
     return ok;
+}
+
+static bool checkRegistered(const std::string& exePath) {
+    std::vector<REGSAM> views = regViews();
+    if(views.empty()) return false;
+    std::string clsidPath = std::string("Software\\Classes\\CLSID\\") + g_clsidStr;
+    std::string impl10 = clsidPath + "\\Implemented Categories\\" + kCatOpcDa10;
+    std::string impl20 = clsidPath + "\\Implemented Categories\\" + kCatOpcDa20;
+    for(size_t i = 0; i < views.size(); i++) {
+        REGSAM v = views[i];
+        HKEY k;
+        if(RegOpenKeyExA(HKEY_LOCAL_MACHINE, (clsidPath + "\\LocalServer32").c_str(), 0, KEY_READ | v, &k) != ERROR_SUCCESS)
+            return false;
+        char data[MAX_PATH * 4 + 8]; DWORD sz = sizeof(data); DWORD type = 0;
+        LONG r = RegQueryValueExA(k, NULL, NULL, &type, (LPBYTE)data, &sz);
+        RegCloseKey(k);
+        if(r != ERROR_SUCCESS) return false;
+        if(sz > 0) data[sz < sizeof(data) ? sz - 1 : sizeof(data) - 1] = 0; else data[0] = 0;
+        if(_stricmp(data, registrationCommandLine(exePath).c_str()) != 0) return false;
+        if(!regKeyExists(HKEY_LOCAL_MACHINE, impl10, v)) return false;
+        if(!regKeyExists(HKEY_LOCAL_MACHINE, impl20, v)) return false;
+    }
+    return true;
 }
 
 static bool registerServer(bool reg, bool perUser) {
@@ -1844,13 +2151,13 @@ static bool registerServer(bool reg, bool perUser) {
         bool hklmLeft = false;
         if(!perUser) {
             writeRegistration(HKEY_LOCAL_MACHINE, views, exePath, false);
-            std::string clsidPath = std::string("Software\\Classes\\CLSID\\") + kClsidStr;
+            std::string clsidPath = std::string("Software\\Classes\\CLSID\\") + g_clsidStr;
             for(size_t i = 0; i < views.size(); i++)
                 if(regKeyExists(HKEY_LOCAL_MACHINE, clsidPath, views[i])) hklmLeft = true;
         }
         writeRegistration(HKEY_CURRENT_USER, views, exePath, false);
-        printf("Unregistered CLSID %s from %s (%u registry view%s)\n",
-               kClsidStr, perUser ? "HKCU" : "HKLM and HKCU",
+        printf("Unregistered CLSID %s (%s) from %s (%u registry view%s)\n",
+               g_clsidStr.c_str(), g_displayName.c_str(), perUser ? "HKCU" : "HKLM and HKCU",
                (unsigned)views.size(), views.size() == 1 ? "" : "s");
         if(hklmLeft) {
             printf("WARNING: HKLM registration could not be removed; run as Administrator.\n");
@@ -1866,7 +2173,7 @@ static bool registerServer(bool reg, bool perUser) {
         bool ok = writeRegistration(HKEY_CURRENT_USER, views, exePath, true);
         if(ok) {
             printf("Registered (per-user HKCU): CLSID %s -> %s (%u registry view%s)\n",
-                   kClsidStr, exePath.c_str(), (unsigned)views.size(), views.size() == 1 ? "" : "s");
+                   g_clsidStr.c_str(), exePath.c_str(), (unsigned)views.size(), views.size() == 1 ? "" : "s");
             printf("WARNING: HKCU registration is NOT visible to OPCEnum/Matrikon (they run as LocalSystem).\n");
         } else {
             printf("Register FAILED in HKCU (error %ld)\n", (long)g_lastRegError);
@@ -1888,8 +2195,9 @@ static bool registerServer(bool reg, bool perUser) {
         printf("OPCEnum/Matrikon will NOT see the server with per-user HKCU registration.\n");
         return false;
     }
-    printf("Registered (machine-wide HKLM): CLSID %s -> %s (%u registry view%s)\n",
-           kClsidStr, exePath.c_str(), (unsigned)views.size(), views.size() == 1 ? "" : "s");
+    printf("Registered (machine-wide HKLM): %s [%s], CLSID %s -> %s (%u registry view%s)\n",
+           g_displayName.c_str(), g_progId.c_str(), g_clsidStr.c_str(), exePath.c_str(),
+           (unsigned)views.size(), views.size() == 1 ? "" : "s");
     printf("Implemented Categories: OPC DA 1.0 %s, OPC DA 2.0 %s\n", kCatOpcDa10, kCatOpcDa20);
     checkCoreComponents();
     return true;
@@ -1897,37 +2205,70 @@ static bool registerServer(bool reg, bool perUser) {
 
 // ---------------- entry point ----------------
 int main(int argc, char** argv) {
-    gw::logInit(gw::joinPath(gw::joinPath(gw::exeDir(), "logs"), "localda.log"));
+    bool doReg = false, doRegUser = false, doUnreg = false, doUnregUser = false, doRegStatus = false;
+    std::string cfgPath;
     for(int i = 1; i < argc; i++) {
         std::string a = argv[i];
-        if(a == "/regserver" || a == "-regserver" || a == "--regserver") return registerServer(true, false) ? 0 : 1;
-        if(a == "/regserver-user" || a == "-regserver-user" || a == "--regserver-user") return registerServer(true, true) ? 0 : 1;
-        if(a == "/unregserver" || a == "-unregserver" || a == "--unregserver") return registerServer(false, false) ? 0 : 1;
-        if(a == "/unregserver-user" || a == "-unregserver-user" || a == "--unregserver-user") return registerServer(false, true) ? 0 : 1;
+        if((a == "--config" || a == "-c" || a == "--bundle") && i + 1 < argc) cfgPath = argv[++i];
+        else if(a == "/regserver" || a == "-regserver" || a == "--regserver") doReg = true;
+        else if(a == "/regserver-user" || a == "-regserver-user" || a == "--regserver-user") doRegUser = true;
+        else if(a == "/unregserver" || a == "-unregserver" || a == "--unregserver") doUnreg = true;
+        else if(a == "/unregserver-user" || a == "-unregserver-user" || a == "--unregserver-user") doUnregUser = true;
+        else if(a == "/regstatus" || a == "--regstatus" || a == "-regstatus") doRegStatus = true;
+        else if(a == "--help" || a == "-h" || a == "/?") {
+            printf("Usage: LocalDaServer.exe [--config <bundle.json>] [/regserver|/unregserver|/regstatus]\n");
+            return 0;
+        }
+    }
+    if(!cfgPath.empty()) cfgPath = gw::fullPath(cfgPath);
+    loadBundleIdentity(cfgPath);
+    bool cliCommand = doReg || doRegUser || doUnreg || doUnregUser || doRegStatus;
+    if(!cliCommand && !g_logFile.empty()) {
+        gw::ensureDir(gw::dirName(g_logFile));
+        gw::logInit(g_logFile);
+    }
+    if(!cliCommand) loadBundleTagsFromDisk();
+    if(doReg) return registerServer(true, false) ? 0 : 1;
+    if(doRegUser) return registerServer(true, true) ? 0 : 1;
+    if(doUnreg) return registerServer(false, false) ? 0 : 1;
+    if(doUnregUser) return registerServer(false, true) ? 0 : 1;
+    if(doRegStatus) {
+        char exe[MAX_PATH * 4];
+        DWORD n = GetModuleFileNameA(NULL, exe, sizeof(exe));
+        std::string exePath(exe, n);
+        bool ok = checkRegistered(exePath);
+        printf("%s CLSID %s [%s]\n", ok ? "REGISTERED" : "NOT_REGISTERED", g_clsidStr.c_str(), g_progId.c_str());
+        return ok ? 0 : 3;
     }
     GetSystemTimeAsFileTime(&g_startTime);
     HRESULT hr = CoInitializeEx(NULL, COINIT_MULTITHREADED);
     if(FAILED(hr)) {
-        gw::logError("LocalDaServer: CoInitializeEx failed");
+        logAll("ERROR", "LocalDaServer: CoInitializeEx failed");
         return 1;
     }
+    // Allow OPC clients from other logon sessions / integrity levels (important when started by a service).
+    CoInitializeSecurity(NULL, -1, NULL, NULL, RPC_C_AUTHN_LEVEL_NONE,
+                         RPC_C_IMP_LEVEL_IMPERSONATE, NULL, EOAC_NONE, NULL);
     g_running = true;
     std::thread pipeThread(pipeServerThread);
     std::thread hbThread(heartbeatThread);
     LocalClassFactory* factory = new LocalClassFactory();
     DWORD regCookie = 0;
-    hr = CoRegisterClassObject(CLSID_LocalDaServer, factory, CLSCTX_LOCAL_SERVER,
+    hr = CoRegisterClassObject(g_clsid, factory, CLSCTX_LOCAL_SERVER,
                                REGCLS_MULTIPLEUSE, &regCookie);
     if(FAILED(hr)) {
         g_running = false;
-        gw::logError("LocalDaServer: CoRegisterClassObject failed");
+        logAll("ERROR", "LocalDaServer: CoRegisterClassObject failed");
         pipeThread.join();
         hbThread.join();
         factory->Release();
         CoUninitialize();
         return 1;
     }
-    gw::logInfo("LocalDaServer started (CLSID " + std::string(kClsidStr) + ")");
+    logAll("INFO", "LocalDaServer started: name='" + g_displayName + "' progId=" + g_progId +
+            " clsid=" + g_clsidStr + " pipe=" + gw::pipeFullPath(g_pipeName + sessionSuffix()) +
+            " bundle=" + (g_bundleId.empty() ? std::string("(legacy)") : g_bundleId) +
+            " pid=" + std::to_string((unsigned long)GetCurrentProcessId()));
     while(g_running) Sleep(200);
     CoRevokeClassObject(regCookie);
     factory->Release();

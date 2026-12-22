@@ -1,33 +1,67 @@
+/* OPC DA Gateway UI - compact styles, IE6-8/XP friendly */
 body { font-family: Tahoma, Arial, sans-serif; font-size: 13px; margin: 10px; background: #f2f4f7; color: #222; }
 h1 { font-size: 18px; margin: 4px 0 10px 0; }
 h2 { font-size: 14px; margin: 0 0 8px 0; color: #234; }
+h3 { font-size: 13px; margin: 10px 0 6px 0; color: #234; }
+a { color: #1a4d8f; }
 .panel { background: #fff; border: 1px solid #c8d0da; padding: 10px; margin-bottom: 10px; }
+.panel.slim { padding: 5px 10px; }
 .row { width: 100%; overflow: hidden; }
 .row .panel { float: left; width: 42%; margin-right: 5%; vertical-align: top; }
 .row .panel + .panel { margin-right: 0; }
-.badge { font-size: 11px; padding: 2px 6px; border-radius: 3px; color: #fff; vertical-align: middle; }
+.badge { font-size: 11px; padding: 2px 6px; color: #fff; vertical-align: middle; }
 .badge.ok { background: #2b8a3e; }
 .badge.bad { background: #b02a37; }
 .badge.warn { background: #b8860b; }
+.hdrInfo { font-size: 12px; font-weight: normal; color: #555; margin-left: 8px; }
+.hdrRight { float: right; font-size: 12px; font-weight: normal; }
 .form td { padding: 2px 4px; }
 .form input { padding: 2px 4px; }
 .btns { margin: 6px 0; }
-button { padding: 4px 10px; margin-right: 4px; cursor: pointer; }
+button { padding: 3px 9px; margin-right: 4px; cursor: pointer; font-size: 12px; }
+button.smallBtn { padding: 1px 6px; font-size: 11px; margin-right: 2px; }
+button.linkBtn { border: 0; background: transparent; color: #1a4d8f; padding: 0 2px; margin: 0; text-decoration: underline; cursor: pointer; font-size: 11px; }
 table.grid { width: 100%; border-collapse: collapse; margin: 6px 0; }
-table.grid th, table.grid td { border: 1px solid #cfd6df; padding: 3px 5px; font-size: 12px; text-align: left; }
+table.grid th, table.grid td { border: 1px solid #cfd6df; padding: 2px 5px; font-size: 12px; text-align: left; vertical-align: top; }
 table.grid th { background: #e8edf3; }
-table.grid input { width: 100%; box-sizing: border-box; *width: 95%; font-size: 12px; }
+table.grid input { width: 100%; box-sizing: border-box; *width: 95%; font-size: 12px; padding: 1px 2px; }
+table.grid select { font-size: 12px; }
 .mono { font-family: Consolas, "Courier New", monospace; }
 .small { font-size: 11px; color: #555; }
-.scroll { height: 240px; overflow: auto; border: 1px solid #dde3ea; padding: 4px; background: #fafbfd; }
+.scroll { height: 260px; overflow: auto; border: 1px solid #dde3ea; padding: 3px; background: #fafbfd; }
 .msg { font-size: 12px; margin-top: 4px; color: #444; min-height: 16px; }
 .msg.err { color: #b02a37; }
 .msg.ok { color: #2b8a3e; }
-.nodeRow { padding: 2px 3px; white-space: nowrap; }
-.nodeRow .nm { cursor: pointer; color: #1a4d8f; }
-.nodeRow .cls { font-size: 10px; color: #888; margin-left: 6px; }
-.nodeRow .use { font-size: 11px; margin-left: 6px; }
+.prewrap { white-space: pre-wrap; word-wrap: break-word; }
+
+/* --- lazy expandable UA tree (compact font) --- */
+.treeBox { height: 360px; font-size: 11px; line-height: 16px; }
+.tRow { white-space: nowrap; height: 16px; padding: 0; margin: 0; }
+.tRow:hover { background: #eef4fb; }
+.tToggle { display: inline-block; width: 13px; text-align: center; cursor: pointer; color: #1a4d8f; font-weight: bold; font-size: 11px; }
+.tToggleEmpty { display: inline-block; width: 13px; }
+.tObjName { cursor: pointer; color: #123; font-weight: bold; }
+.tVarName { cursor: pointer; color: #1a4d8f; }
+.tClass { color: #888; font-size: 10px; margin-left: 5px; }
+.tNodeId { color: #666; font-size: 10px; margin-left: 5px; }
+.tPick { font-size: 10px; padding: 0 4px; margin: 0 0 0 5px; line-height: 13px; }
+.tMore { color: #1a4d8f; cursor: pointer; text-decoration: underline; font-size: 11px; padding: 1px 0 1px 18px; }
+.tErr { color: #b02a37; font-size: 10px; padding-left: 18px; }
+.tLoading { color: #666; font-size: 10px; padding-left: 18px; font-style: italic; }
+
 .discoverItem { padding: 2px 0; font-size: 12px; border-bottom: 1px dotted #ddd; }
 .qgood { color: #2b8a3e; }
 .quncertain { color: #b8860b; }
 .qbad { color: #b02a37; }
+
+/* --- manager --- */
+.managerForm td { padding: 2px 4px; font-size: 12px; }
+.managerForm input, .managerForm select { padding: 1px 3px; font-size: 12px; }
+.bundleCard { border: 1px solid #cfd6df; background: #fbfcfe; padding: 7px 9px; margin-bottom: 7px; }
+.bundleTitle { font-size: 13px; font-weight: bold; color: #123; }
+.bundleSub { font-size: 11px; color: #666; margin-left: 6px; }
+.bundleLine { font-size: 11px; margin-top: 3px; color: #333; }
+.bundleActions { margin-top: 5px; }
+.logBox { width: 100%; height: 300px; overflow: auto; border: 1px solid #cfd6df; background: #fff; margin-top: 5px; }
+.logPre { font-family: Consolas, "Courier New", monospace; font-size: 11px; white-space: pre; margin: 4px; }
+.hint { font-size: 12px; padding: 5px 8px; background: #fff8e1; border: 1px solid #e6d08a; margin-bottom: 8px; }

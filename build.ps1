@@ -39,7 +39,7 @@ Run 'g++' ($cxx + @('-Isrc', '-Ithird_party', '-Ithird_party\open62541', '-c', '
 Run 'g++' @('-static', '-O1', 'build\localda.o', 'build\common.o', '-o', 'build\LocalDaServer.exe',
     '-lole32', '-loleaut32', '-ladvapi32', '-luser32', '-lws2_32', '-luuid')
 Run 'g++' @('-static', '-O1', 'build\uagateway.o', 'build\open62541.o', 'build\common.o', '-o', 'build\UaGateway.exe',
-    '-lws2_32', '-liphlpapi', '-lole32', '-ladvapi32')
+    '-lws2_32', '-liphlpapi', '-lole32', '-ladvapi32', '-luuid')
 
 # Copy web UI next to exe and example config
 if (!(Test-Path 'build\web')) { New-Item -ItemType Directory -Path 'build\web' | Out-Null }

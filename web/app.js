@@ -1,100 +1,31 @@
-/* OPC DA Gateway UI - ES5 compatible (XHR, no external deps) */
+/* OPC DA Gateway bundle UI - ES5/IE6-8 compatible; lazy expandable tag tree */
 (function () {
-  'use strict';
+  var $ = GW.$;
+  var postJson = GW.postJson;
+  var getJson = GW.getJson;
+  var esc = GW.esc;
+  var trim = GW.trim;
+  var fmtVal = GW.fmtVal;
+  var fmtTs = GW.fmtTs;
+  var setMsg = GW.setMsg;
 
-  // --- IE6/7 compatibility: JSON and XMLHttpRequest ---
-  if (typeof window.JSON === 'undefined') window.JSON = {};
-  if (typeof window.JSON.parse !== 'function') {
-    window.JSON.parse = function (text) { return eval('(' + text + ')'); };
-  }
-  if (typeof window.JSON.stringify !== 'function') {
-    window.JSON.stringify = function (value) { return jsonStringify(value); };
-  }
+  // ---------------- config / bundle info ----------------
+  var serverCfg = null;
 
-  function jsonStringify(value) {
-    if (value === null || typeof value === 'undefined' || typeof value === 'function') return 'null';
-    var t = typeof value;
-    if (t === 'number') return isFinite(value) ? String(value) : 'null';
-    if (t === 'boolean') return value ? 'true' : 'false';
-    if (t === 'string') {
-      return '"' + value.replace(/\\/g, '\\\\').replace(/"/g, '\\"')
-        .replace(/\r/g, '\\r').replace(/\n/g, '\\n').replace(/\t/g, '\\t')
-        .replace(/\u0008/g, '\\b').replace(/\f/g, '\\f') + '"';
-    }
-    if (Object.prototype.toString.call(value) === '[object Array]') {
-      var arr = [];
-      for (var i = 0; i < value.length; i++) arr.push(jsonStringify(value[i]));
-      return '[' + arr.join(',') + ']';
-    }
+  function fillBundleInfo(c) {
+    var title = (c.name || c.id || '') + '';
+    $('bundleTitle').innerHTML = c.id ? ('— ' + esc(title) + ' [' + esc(c.id) + ']') : '';
     var parts = [];
-    for (var k in value) {
-      if (Object.prototype.hasOwnProperty.call(value, k)) {
-        parts.push(jsonStringify(k) + ':' + jsonStringify(value[k]));
-      }
+    if (c.da) {
+      parts.push('DA: ' + (c.da.displayName || '') + ' [' + (c.da.progId || '') + '] ' + (c.da.clsid || ''));
     }
-    return '{' + parts.join(',') + '}';
+    if (c.serviceName) parts.push('служба: ' + c.serviceName);
+    if (c.pipeName) parts.push('pipe: ' + c.pipeName);
+    if (c.webPort) parts.push('web: ' + c.webPort);
+    if (c.legacy) parts.push('legacy config.json');
+    $('bundleInfo').innerHTML = esc(parts.join('  |  '));
+    if (c.managerUrl) $('managerLink').href = c.managerUrl;
   }
-
-  function newXhr() {
-    try {
-      if (typeof XMLHttpRequest !== 'undefined') return new XMLHttpRequest();
-    } catch (e) {}
-    try { return new ActiveXObject('Msxml2.XMLHTTP'); } catch (e2) {}
-    return new ActiveXObject('Microsoft.XMLHTTP');
-  }
-
-  function $(id) { return document.getElementById(id); }
-
-  function xhr(method, url, body, cb) {
-    var req;
-    try { req = newXhr(); } catch (e) { cb(0, null, ''); return; }
-    if (method === 'GET') {
-      url += (url.indexOf('?') >= 0 ? '&' : '?') + '_=' + (new Date()).getTime();
-    }
-    req.open(method, url, true);
-    if (method === 'POST') req.setRequestHeader('Content-Type', 'application/json');
-    req.onreadystatechange = function () {
-      if (req.readyState !== 4) return;
-      var status = 0;
-      var text = '';
-      try { status = req.status; text = req.responseText || ''; } catch (e) {}
-      var data = null;
-      try { data = JSON.parse(text); } catch (e2) { data = null; }
-      cb(status, data, text);
-    };
-    req.send(body ? JSON.stringify(body) : null);
-  }
-
-  function setMsg(id, text, cls) {
-    var el = $(id);
-    el.className = 'msg' + (cls ? ' ' + cls : '');
-    el.innerHTML = '';
-    el.appendChild(document.createTextNode(text || ''));
-  }
-
-  function esc(s) {
-    return String(s == null ? '' : s)
-      .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
-      .replace(/"/g, '&quot;');
-  }
-
-  function fmtVal(v) {
-    if (v === null || v === undefined) return '';
-    if (typeof v === 'object') { try { return JSON.stringify(v); } catch (e) { return String(v); } }
-    return String(v);
-  }
-
-  function fmtTs(ms) {
-    if (!ms) return '';
-    var d = new Date(ms);
-    function p(n) { return n < 10 ? '0' + n : '' + n; }
-    return d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate()) + ' ' +
-      p(d.getHours()) + ':' + p(d.getMinutes()) + ':' + p(d.getSeconds());
-  }
-
-  // ------------- config -------------
-  var serverCfg = null; // last config loaded from server
-  var cfgDirty = false;
 
   function fillConfig(c) {
     serverCfg = c;
@@ -102,27 +33,27 @@
     $('username').value = c.username || '';
     $('password').value = c.password || '';
     $('reconnectMs').value = c.reconnectMs || 5000;
-    $('webPort').value = c.webPort || 8081;
+    $('webPort').value = c.webPort || '';
+    fillBundleInfo(c);
   }
 
   function readConfig() {
     var tags = [];
     if (serverCfg && serverCfg.tags) tags = serverCfg.tags;
     return {
-      endpoint: $('endpoint').value,
-      username: $('username').value,
+      endpoint: trim($('endpoint').value),
+      username: trim($('username').value),
       password: $('password').value,
       reconnectMs: parseInt($('reconnectMs').value, 10) || 5000,
-      webPort: serverCfg && serverCfg.webPort ? serverCfg.webPort : 8081,
+      webPort: serverCfg && serverCfg.webPort ? serverCfg.webPort : 8082,
       tags: tags
     };
   }
 
   function loadConfig() {
-    xhr('GET', '/api/config', null, function (st, data) {
-      if (st === 200 && data) {
+    getJson('/api/config', function (data) {
+      if (data) {
         fillConfig(data);
-        cfgDirty = false;
         renderTags(data.tags || []);
       } else {
         setMsg('tagMsg', 'Не удалось загрузить конфигурацию', 'err');
@@ -131,43 +62,55 @@
   }
 
   function saveConfig(cfg, cb) {
-    xhr('POST', '/api/config', cfg, function (st, data) {
-      if (st === 200 && data && data.ok) {
+    postJson('/api/config', cfg, function (data) {
+      if (data && data.ok) {
         serverCfg = cfg;
-        if (cb) cb(true);
+        if (cb) cb(true, data);
       } else {
-        if (cb) cb(false);
+        if (cb) cb(false, data);
       }
     });
   }
 
-  // ------------- status polling -------------
-  var lastStatus = null;
+  // ---------------- status polling ----------------
   function pollStatus() {
-    xhr('GET', '/api/status', null, function (st, data) {
-      if (st !== 200 || !data) return;
-      lastStatus = data;
+    getJson('/api/status', function (data) {
+      if (!data) return;
       var b = $('connBadge');
       var ua = data.uaState || 'unknown';
-      if (ua === 'connected') { b.className = 'badge ok'; b.innerHTML = 'UA: connected'; }
-      else if (ua === 'connecting') { b.className = 'badge warn'; b.innerHTML = 'UA: connecting'; }
-      else if (ua === 'error') { b.className = 'badge bad'; b.innerHTML = 'UA: error'; }
-      else { b.className = 'badge bad'; b.innerHTML = 'UA: ' + esc(ua); }
-      if (data.daConnected === false) { b.className = 'badge bad'; b.innerHTML += ' / DA: offline'; }
-      setMsg('uaMsg', (data.uaMessage || '') + (data.uaConnected ? ' [connected]' : ''), data.uaState === 'error' ? 'err' : '');
+      var cls = 'badge ';
+      var txt = 'UA: ' + ua;
+      if (ua === 'connected') cls += 'ok';
+      else if (ua === 'connecting') cls += 'warn';
+      else cls += 'bad';
+      if (data.daConnected === false) { cls = 'badge bad'; txt += ' / DA: offline'; }
+      else if (data.daConnected) txt += ' / DA: ok';
+      b.className = cls;
+      b.innerHTML = esc(txt);
+      setMsg('uaMsg', (data.uaMessage || '') + (data.uaConnected ? ' [connected]' : ''),
+        ua === 'error' ? 'err' : '');
+      if (data.bundle && data.bundle.id && serverCfg && serverCfg.id !== data.bundle.id) {
+        fillBundleInfo({
+          id: data.bundle.id, name: data.bundle.name, da: data.bundle.da,
+          serviceName: data.bundle.serviceName, pipeName: data.bundle.pipeName,
+          webPort: data.bundle.webPort, managerUrl: data.managerUrl
+        });
+      } else if (data.managerUrl) {
+        $('managerLink').href = data.managerUrl;
+      }
       updateValues(data.tags || []);
     });
   }
 
-  // ------------- discover -------------
+  // ---------------- discover ----------------
   function doDiscover() {
     var box = $('discoverBox');
     box.innerHTML = '<div class="small">Поиск...</div>';
     $('btnDiscover').disabled = true;
-    xhr('POST', '/api/discover', { url: $('endpoint').value }, function (st, data) {
+    postJson('/api/discover', { url: $('endpoint').value }, function (data) {
       $('btnDiscover').disabled = false;
       box.innerHTML = '';
-      if (st !== 200 || !data) { box.innerHTML = '<div class="msg err">Ошибка discover</div>'; return; }
+      if (!data) { box.innerHTML = '<div class="msg err">Ошибка discover</div>'; return; }
       var html = '';
       var eps = data.endpoints || [];
       html += '<div class="small">Endpoints [' + esc(data.endpointsStatusName || '') + ']: ' + eps.length + '</div>';
@@ -175,7 +118,7 @@
         var e = eps[i];
         html += '<div class="discoverItem"><span class="mono">' + esc(e.endpointUrl) + '</span> ' +
           '<span class="small">' + esc(e.serverName) + ' | ' + esc(e.securityPolicyUri) + '</span> ' +
-          '<button class="useEp">Use</button></div>';
+          '<button class="useEp" rel="' + esc(e.endpointUrl) + '">Use</button></div>';
       }
       var srvs = data.servers || [];
       html += '<div class="small" style="margin-top:6px">Servers [' + esc(data.findServersStatusName || '') + ']: ' + srvs.length + '</div>';
@@ -185,74 +128,254 @@
       }
       box.innerHTML = html;
       var btns = box.getElementsByTagName('button');
-      var epIndex = 0;
       for (var j = 0; j < btns.length; j++) {
         if (btns[j].className === 'useEp') {
-          (function (btn, url) {
-            btn.onclick = function () { $('endpoint').value = url; cfgDirty = true; };
-          })(btns[j], eps[epIndex].endpointUrl);
-          epIndex++;
+          btns[j].onclick = (function (btn) {
+            return function () { $('endpoint').value = btn.getAttribute('rel') || ''; };
+          })(btns[j]);
         }
       }
     });
   }
 
-  // ------------- browse -------------
-  var browsePath = []; // array of {nodeId, name}
+  // ---------------- lazy expandable UA tree ----------------
+  var TREE_PAGE = 200;
+  var treeNodes = {}; // nodeId -> node
+  var treeRoot = [];  // top-level node objects
 
-  function browseNode(nodeId) {
+  function makeNode(ref, parentId) {
+    var node = {
+      nodeId: ref.nodeId || '',
+      name: ref.displayName || ref.browseName || ref.nodeId || '(?)',
+      nodeClass: ref.nodeClass || 0,
+      parentId: parentId || '',
+      expandable: ref.nodeClass !== 2, // Variables are leaves; everything else can be expanded
+      children: null,
+      loaded: false,
+      loading: false,
+      expanded: false,
+      error: '',
+      shown: 0,
+      row: null,
+      childBox: null,
+      toggle: null,
+      moreRow: null
+    };
+    return node;
+  }
+
+  function nodeClassLabel(node) {
+    if (node.nodeClass === 1) return 'Object';
+    if (node.nodeClass === 2) return 'Variable';
+    return 'class=' + node.nodeClass;
+  }
+
+  function pickNode(node) {
+    $('newNodeId').value = node.nodeId;
+    var nm = $('newDaName');
+    if (nm && !trim(nm.value)) {
+      // pre-fill DA tag name with the browse name; user can edit
+      nm.value = node.name;
+    }
+    if (nm) { try { nm.focus(); } catch (e) {} }
+  }
+
+  function buildNodeElement(node, depth) {
+    var row = document.createElement('div');
+    row.className = 'tRow';
+    row.style.paddingLeft = (depth * 12) + 'px';
+    node.row = row;
+
+    var toggle = document.createElement('span');
+    toggle.className = node.expandable ? 'tToggle' : 'tToggleEmpty';
+    toggle.appendChild(document.createTextNode(node.expandable ? '+' : ''));
+    if (node.expandable) {
+      toggle.onclick = function () { toggleNode(node, depth); };
+    }
+    row.appendChild(toggle);
+    node.toggle = toggle;
+
+    var nm = document.createElement('span');
+    nm.className = node.expandable ? 'tObjName' : 'tVarName';
+    nm.appendChild(document.createTextNode(node.name));
+    nm.onclick = function () {
+      if (node.expandable) toggleNode(node, depth);
+      else pickNode(node);
+    };
+    row.appendChild(nm);
+
+    var cls = document.createElement('span');
+    cls.className = 'tClass';
+    cls.appendChild(document.createTextNode(nodeClassLabel(node)));
+    row.appendChild(cls);
+
+    var nid = document.createElement('span');
+    nid.className = 'tNodeId mono';
+    nid.appendChild(document.createTextNode(node.nodeId));
+    row.appendChild(nid);
+
+    if (!node.expandable) {
+      var pick = document.createElement('button');
+      pick.className = 'tPick';
+      pick.appendChild(document.createTextNode('\u2192 \u0442\u0435\u0433'));
+      pick.onclick = function () { pickNode(node); };
+      row.appendChild(pick);
+    }
+
+    var box = document.createElement('div');
+    box.style.display = 'none';
+    node.childBox = box;
+
+    var wrap = document.createElement('div');
+    wrap.appendChild(row);
+    wrap.appendChild(box);
+    node.wrap = wrap;
+    return wrap;
+  }
+
+  function appendBatch(node, depth, start) {
+    var end = Math.min(node.children.length, start + TREE_PAGE);
+    for (var i = start; i < end; i++) {
+      var child = node.children[i];
+      node.childBox.appendChild(buildNodeElement(child, depth + 1));
+    }
+    node.shown = end;
+    if (node.moreRow && node.moreRow.parentNode) {
+      node.moreRow.parentNode.removeChild(node.moreRow);
+      node.moreRow = null;
+    }
+    if (end < node.children.length) {
+      var more = document.createElement('div');
+      more.className = 'tMore';
+      more.style.paddingLeft = ((depth + 1) * 12 + 13) + 'px';
+      more.appendChild(document.createTextNode(
+        '\u041f\u043e\u043a\u0430\u0437\u0430\u0442\u044c \u0435\u0449\u0451 (' +
+        (node.children.length - end) + ')'));
+      more.onclick = function () { appendBatch(node, depth, node.shown); applyFilter(); };
+      node.childBox.appendChild(more);
+      node.moreRow = more;
+    }
+    applyFilter();
+  }
+
+  function loadChildren(node, depth) {
+    node.loading = true;
+    node.childBox.innerHTML = '';
+    var ld = document.createElement('div');
+    ld.className = 'tLoading';
+    ld.style.paddingLeft = ((depth + 1) * 12 + 13) + 'px';
+    ld.appendChild(document.createTextNode('\u0437\u0430\u0433\u0440\u0443\u0437\u043a\u0430...'));
+    node.childBox.appendChild(ld);
+    postJson('/api/browse', { nodeId: node.nodeId }, function (data) {
+      node.loading = false;
+      node.childBox.innerHTML = '';
+      if (!data || !data.ok) {
+        node.loaded = false;
+        node.error = (data && data.error) ? data.error : 'browse failed';
+        var er = document.createElement('div');
+        er.className = 'tErr';
+        er.style.paddingLeft = ((depth + 1) * 12 + 13) + 'px';
+        er.appendChild(document.createTextNode('\u041e\u0448\u0438\u0431\u043a\u0430: ' + node.error));
+        node.childBox.appendChild(er);
+        return;
+      }
+      var refs = data.references || [];
+      node.children = [];
+      for (var i = 0; i < refs.length; i++) {
+        var c = makeNode(refs[i], node.nodeId);
+        node.children.push(c);
+        if (c.nodeId) treeNodes[c.nodeId] = c;
+      }
+      node.loaded = true;
+      node.error = '';
+      if (!node.children.length) {
+        var none = document.createElement('div');
+        none.className = 'small';
+        none.style.paddingLeft = ((depth + 1) * 12 + 13) + 'px';
+        none.appendChild(document.createTextNode('(\u043d\u0435\u0442 \u0434\u043e\u0447\u0435\u0440\u043d\u0438\u0445 \u0443\u0437\u043b\u043e\u0432)'));
+        node.childBox.appendChild(none);
+        return;
+      }
+      appendBatch(node, depth, 0);
+    });
+  }
+
+  function toggleNode(node, depth) {
+    if (!node.expandable) { pickNode(node); return; }
+    if (node.expanded) {
+      node.expanded = false;
+      node.childBox.style.display = 'none';
+      if (node.toggle) node.toggle.innerHTML = '+';
+      return;
+    }
+    node.expanded = true;
+    node.childBox.style.display = '';
+    if (node.toggle) node.toggle.innerHTML = '-';
+    if (!node.loaded && !node.loading) {
+      loadChildren(node, depth);
+    }
+  }
+
+  function loadRoot() {
+    treeNodes = {};
+    treeRoot = [];
     var box = $('browseBox');
-    box.innerHTML = '<div class="small">Загрузка...</div>';
-    xhr('POST', '/api/browse', { nodeId: nodeId || '' }, function (st, data) {
+    box.innerHTML = '<div class="small">Загрузка корня...</div>';
+    $('browsePath').innerHTML = 'root';
+    postJson('/api/browse', { nodeId: '' }, function (data) {
       box.innerHTML = '';
-      if (st !== 200 || !data || !data.ok) {
+      if (!data || !data.ok) {
         box.innerHTML = '<div class="msg err">' + esc((data && data.error) || 'browse failed') + '</div>';
         return;
       }
       var refs = data.references || [];
-      if (!refs.length) { box.innerHTML = '<div class="small">(нет дочерних узлов)</div>'; return; }
-      for (var i = 0; i < refs.length; i++) {
-        var r = refs[i];
-        var row = document.createElement('div');
-        row.className = 'nodeRow';
-        var isObj = r.nodeClass === 1; // OBJECT
-        var isVar = r.nodeClass === 2; // VARIABLE
-        var nm = document.createElement('span');
-        nm.className = 'nm';
-        nm.appendChild(document.createTextNode((isObj ? '[+] ' : '') + (r.displayName || r.browseName || r.nodeId)));
-        var cls = document.createElement('span');
-        cls.className = 'cls';
-        cls.appendChild(document.createTextNode(isObj ? 'Object' : isVar ? 'Variable' : 'class=' + r.nodeClass + ' ' + r.nodeId));
-        var use = document.createElement('button');
-        use.className = 'use';
-        use.appendChild(document.createTextNode('→ тег'));
-        use.onclick = (function (nodeIdStr) {
-          return function () { $('newNodeId').value = nodeIdStr; };
-        })(r.nodeId);
-        nm.onclick = (function (nodeIdStr, isObj) {
-          return function () { if (isObj) browseNode(nodeIdStr); else $('newNodeId').value = nodeIdStr; };
-        })(r.nodeId, isObj);
-        row.appendChild(nm);
-        row.appendChild(cls);
-        row.appendChild(use);
-        box.appendChild(row);
+      if (!refs.length) {
+        box.innerHTML = '<div class="small">(\u043d\u0435\u0442 \u0434\u043e\u0447\u0435\u0440\u043d\u0438\u0445 \u0443\u0437\u043b\u043e\u0432)</div>';
+        return;
       }
-      $('browsePath').innerHTML = nodeId ? esc(nodeId) : 'root';
+      for (var i = 0; i < refs.length; i++) {
+        var node = makeNode(refs[i], '');
+        treeRoot.push(node);
+        if (node.nodeId) treeNodes[node.nodeId] = node;
+        box.appendChild(buildNodeElement(node, 0));
+      }
+      applyFilter();
     });
   }
 
-  // ------------- tags editing -------------
-  var uiTags = []; // editing model
-
-  function renderTags(tags) {
-    uiTags = [];
-    for (var i = 0; i < tags.length; i++) {
-      uiTags.push({ daName: tags[i].daName, uaNodeId: tags[i].uaNodeId, daType: tags[i].daType || 'auto', access: tags[i].access || 'RO' });
+  function collapseAll() {
+    for (var id in treeNodes) {
+      if (!Object.prototype.hasOwnProperty.call(treeNodes, id)) continue;
+      var node = treeNodes[id];
+      if (node.expanded) {
+        node.expanded = false;
+        if (node.childBox) node.childBox.style.display = 'none';
+        if (node.toggle) node.toggle.innerHTML = '+';
+      }
     }
-    renderTagRows();
+    applyFilter();
   }
 
-  var DA_TYPES = ['auto', 'bool', 'int8', 'uint8', 'int16', 'uint16', 'int32', 'uint32', 'int64', 'uint64', 'float', 'double', 'string', 'datetime'];
+  function applyFilter() {
+    var f = '';
+    try { f = trim($('treeFilter').value).toLowerCase(); } catch (e) {}
+    for (var id in treeNodes) {
+      if (!Object.prototype.hasOwnProperty.call(treeNodes, id)) continue;
+      var node = treeNodes[id];
+      if (!node.row) continue;
+      if (!f) {
+        node.row.style.display = '';
+      } else {
+        var hay = (node.name + ' ' + node.nodeId).toLowerCase();
+        node.row.style.display = hay.indexOf(f) >= 0 ? '' : 'none';
+      }
+    }
+  }
+
+  // ---------------- tags editing ----------------
+  var uiTags = [];
+  var DA_TYPES = ['auto', 'bool', 'int8', 'uint8', 'int16', 'uint16', 'int32', 'uint32',
+    'int64', 'uint64', 'float', 'double', 'string', 'datetime'];
 
   function makeInput(cls, value) {
     var inp = document.createElement('input');
@@ -272,6 +395,19 @@
       sel.appendChild(o);
     }
     return sel;
+  }
+
+  function renderTags(tags) {
+    uiTags = [];
+    for (var i = 0; i < tags.length; i++) {
+      uiTags.push({
+        daName: tags[i].daName || '',
+        uaNodeId: tags[i].uaNodeId || '',
+        daType: tags[i].daType || 'auto',
+        access: tags[i].access || 'RO'
+      });
+    }
+    renderTagRows();
   }
 
   function renderTagRows() {
@@ -300,26 +436,29 @@
 
       td = tr.insertCell(-1);
       var del = document.createElement('button');
-      del.className = 'delBtn';
+      del.className = 'delBtn smallBtn';
       del.appendChild(document.createTextNode('X'));
       td.appendChild(del);
     }
     syncUiTagsFromDom();
-    // hook events
-    var rows = tb.getElementsByTagName('tr');
-    for (var r = 0; r < rows.length; r++) {
+    // hook direct on created inputs (no need to scan all rows)
+    for (var r = 0; r < tb.rows.length; r++) {
       (function (row) {
         var inputs = row.getElementsByTagName('input');
         var selects = row.getElementsByTagName('select');
         for (var k = 0; k < inputs.length; k++) inputs[k].onchange = syncUiTagsFromDom;
         for (var s = 0; s < selects.length; s++) selects[s].onchange = syncUiTagsFromDom;
         var del = row.getElementsByTagName('button')[0];
-        del.onclick = function () {
-          var idx = row._idx;
-          uiTags.splice(idx, 1);
-          renderTagRows();
-        };
-      })(rows[r]);
+        if (del) {
+          del.onclick = function () {
+            var idx = row._idx;
+            if (idx >= 0 && idx < uiTags.length) {
+              uiTags.splice(idx, 1);
+              renderTagRows();
+            }
+          };
+        }
+      })(tb.rows[r]);
     }
   }
 
@@ -330,10 +469,14 @@
       if (typeof idx !== 'number' || !uiTags[idx]) continue;
       var ins = rows[r].getElementsByTagName('input');
       var sels = rows[r].getElementsByTagName('select');
-      uiTags[idx].daName = ins[0].value;
-      uiTags[idx].uaNodeId = ins[1].value;
-      uiTags[idx].daType = sels[0].value;
-      uiTags[idx].access = sels[1].value;
+      if (ins.length >= 2) {
+        uiTags[idx].daName = ins[0].value;
+        uiTags[idx].uaNodeId = ins[1].value;
+      }
+      if (sels.length >= 2) {
+        uiTags[idx].daType = sels[0].value;
+        uiTags[idx].access = sels[1].value;
+      }
     }
   }
 
@@ -350,23 +493,33 @@
       var cells = rows[r].getElementsByTagName('td');
       if (!cells || cells.length < 8) continue;
       var cVal = cells[4], cQual = cells[5], cSt = cells[6];
-      if (!found) { cVal.innerHTML = '-'; cQual.innerHTML = '-'; cSt.innerHTML = ''; continue; }
-      cVal.innerHTML = esc(found.hasValue ? fmtVal(found.value) : '') + (found.vtype ? ' <span class="small">(' + esc(found.vtype) + ')</span>' : '');
+      if (!found) {
+        cVal.innerHTML = '-';
+        cQual.innerHTML = '-';
+        cSt.innerHTML = '';
+        continue;
+      }
+      cVal.innerHTML = esc(found.hasValue ? fmtVal(found.value) : '') +
+        (found.vtype ? ' <span class="small">(' + esc(found.vtype) + ')</span>' : '');
       var qn = found.quality >= 192 ? 'good' : found.quality >= 64 ? 'uncertain' : 'bad';
-      cQual.innerHTML = '<span class="q' + qn + '">' + esc(found.qualityName || qn) + ' (' + found.quality + ')</span>';
+      cQual.innerHTML = '<span class="q' + qn + '">' + esc(found.qualityName || qn) +
+        ' (' + esc(found.quality) + ')</span>';
       cSt.innerHTML = esc(found.status || '') + ' <span class="small">' + esc(fmtTs(found.ts)) + '</span>';
     }
   }
 
   function addTag() {
     syncUiTagsFromDom();
-    var nid = $('newNodeId').value.replace(/^\s+|\s+$/g, '');
-    var name = $('newDaName').value.replace(/^\s+|\s+$/g, '');
+    var nid = trim($('newNodeId').value);
+    var name = trim($('newDaName').value);
     if (!nid || !name) { setMsg('tagMsg', 'Укажите NodeId и имя DA тега', 'err'); return; }
     for (var i = 0; i < uiTags.length; i++) {
       if (uiTags[i].daName === name) { setMsg('tagMsg', 'Тег с таким именем уже есть', 'err'); return; }
     }
-    uiTags.push({ daName: name, uaNodeId: nid, daType: $('newDaType').value, access: $('newAccess').value });
+    uiTags.push({
+      daName: name, uaNodeId: nid,
+      daType: $('newDaType').value, access: $('newAccess').value
+    });
     renderTagRows();
     $('newNodeId').value = '';
     $('newDaName').value = '';
@@ -378,42 +531,40 @@
     var cfg = readConfig();
     cfg.tags = uiTags;
     for (var i = 0; i < cfg.tags.length; i++) {
-      if (!cfg.tags[i].daName || !cfg.tags[i].uaNodeId) {
+      if (!trim(cfg.tags[i].daName) || !trim(cfg.tags[i].uaNodeId)) {
         setMsg('tagMsg', 'Заполните имя и NodeId для всех тегов', 'err');
         return;
       }
     }
     setMsg('tagMsg', 'Сохранение...', '');
-    saveConfig(cfg, function (ok) {
-      if (ok) setMsg('tagMsg', 'Маппинг сохранён (' + cfg.tags.length + ' тегов), переподключение UA...', 'ok');
-      else setMsg('tagMsg', 'Ошибка сохранения', 'err');
+    saveConfig(cfg, function (ok, data) {
+      if (ok) setMsg('tagMsg', 'Маппинг сохранён (' + cfg.tags.length + ' тегов), подключение UA...', 'ok');
+      else setMsg('tagMsg', 'Ошибка сохранения' + (data && data.error ? ': ' + data.error : ''), 'err');
     });
   }
 
-  // ------------- wire up -------------
-  $('endpoint').onchange = function () { cfgDirty = true; };
-  $('username').onchange = function () { cfgDirty = true; };
-  $('password').onchange = function () { cfgDirty = true; };
-  $('reconnectMs').onchange = function () { cfgDirty = true; };
-
+  // ---------------- wire up ----------------
   $('btnDiscover').onclick = doDiscover;
   $('btnSave').onclick = function () {
     syncUiTagsFromDom();
     var cfg = readConfig();
     cfg.tags = uiTags;
     setMsg('uaMsg', 'Сохранение...', '');
-    saveConfig(cfg, function (ok) {
+    saveConfig(cfg, function (ok, data) {
       if (ok) setMsg('uaMsg', 'Сохранено. Подключение...', 'ok');
-      else setMsg('uaMsg', 'Ошибка сохранения', 'err');
+      else setMsg('uaMsg', 'Ошибка сохранения' + (data && data.error ? ': ' + data.error : ''), 'err');
     });
   };
-  $('btnReconnect').onclick = function () { xhr('POST', '/api/reconnect', {}, function () {}); };
-  $('btnBrowseRoot').onclick = function () { browseNode(''); };
+  $('btnReconnect').onclick = function () { postJson('/api/reconnect', {}, function () {}); };
+  $('btnBrowseRoot').onclick = loadRoot;
+  $('btnCollapseAll').onclick = collapseAll;
   $('btnAddTag').onclick = addTag;
   $('btnSaveTags').onclick = saveTags;
+  $('treeFilter').onkeyup = applyFilter;
+  $('treeFilter').onchange = applyFilter;
 
   loadConfig();
-  browseNode('');
+  loadRoot();
   pollStatus();
   setInterval(pollStatus, 1000);
 })();

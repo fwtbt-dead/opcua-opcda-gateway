@@ -5,6 +5,7 @@
 #include <winsock2.h>
 #include <windows.h>
 #include <string>
+#include <vector>
 #include <mutex>
 #include <cstdint>
 
@@ -12,7 +13,12 @@ namespace gw {
 
 std::string exeDir();
 std::string joinPath(const std::string& a, const std::string& b);
+std::string dirName(const std::string& path);
+std::string fullPath(const std::string& path);
+std::string baseName(const std::string& path);
 void ensureDir(const std::string& path);
+bool removeDirRecursive(const std::string& path);
+std::vector<std::string> listSubDirs(const std::string& path);
 
 uint64_t nowUnixMs();
 std::string nowText();
@@ -38,6 +44,9 @@ struct WsaInit {
 };
 
 const char* kPipeName();
+std::string pipeFullPath(const std::string& pipeName);
+bool runProcessCapture(const std::string& cmdLine, const std::string& cwd,
+                       std::string& output, DWORD& exitCode, int timeoutMs = 15000);
 
 class PipeConn {
 public:

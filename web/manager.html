@@ -1,0 +1,74 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta http-equiv="X-UA-Compatible" content="IE=edge">
+<meta http-equiv="Content-Type" content="text/html; charset=utf-8">
+<meta charset="utf-8">
+<title>OPC DA Gateway — менеджер связок</title>
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<h1>OPC DA Gateway — менеджер связок
+  <span id="adminBadge" class="badge warn">...</span>
+  <span id="mgrInfo" class="hdrInfo"></span>
+</h1>
+
+<div id="adminHint" class="hint" style="display:none">
+  Менеджер запущен без прав администратора: просмотр и запуск/остановка связок доступны,
+  но регистрация COM (HKLM) и установка/удаление служб Windows требуют запуска
+  <b>UaGateway.exe</b> (или .cmd) от имени администратора.
+</div>
+
+<div id="globalMsg" class="msg"></div>
+
+<div class="panel">
+  <h2>Связки <span class="small">(статус обновляется автоматически)</span>
+    <button id="btnNewBundle" class="smallBtn">+ Новая связка</button>
+    <button id="btnRefresh" class="smallBtn">Обновить</button>
+  </h2>
+  <div id="bundleList"><div class="small">Загрузка...</div></div>
+</div>
+
+<div class="row">
+  <div class="panel" id="panelEdit">
+    <h2 id="editTitle">Новая связка</h2>
+    <table class="form managerForm">
+      <tr><td>Название связки</td><td><input id="fName" size="30" placeholder="напр. Участок 1"></td></tr>
+      <tr><td>OPC UA Endpoint</td><td><input id="fEndpoint" size="38" placeholder="opc.tcp://host:4840"></td></tr>
+      <tr><td>Login</td><td><input id="fUsername" size="22" placeholder="(анонимно)"></td></tr>
+      <tr><td>Пароль</td><td><input id="fPassword" type="password" size="22" placeholder="(без изменений)"></td></tr>
+      <tr><td>Reconnect, мс</td><td><input id="fReconnectMs" size="8" value="5000"></td></tr>
+      <tr><td>Web-порт связки</td><td><input id="fWebPort" size="8" placeholder="авто (8083...)"></td></tr>
+      <tr><td>Имя OPC DA сервера</td><td><input id="fDaName" size="34" placeholder="как увидят OPC-клиенты"></td></tr>
+      <tr><td>Vendor</td><td><input id="fVendor" size="22" value="OpcDaGateway"></td></tr>
+    </table>
+    <div class="btns">
+      <button id="btnSaveBundle">Сохранить связку</button>
+      <button id="btnCancelEdit">Сбросить форму</button>
+    </div>
+    <div id="editMsg" class="msg"></div>
+    <div class="small">ID связки, CLSID, ProgID, имя службы и pipe-канал назначаются
+      автоматически при создании и далее не меняются (COM-идентичность).</div>
+  </div>
+
+  <div class="panel" id="panelLog">
+    <h2>Журналы</h2>
+    <div class="btns">
+      <select id="logBundle"></select>
+      <select id="logWhich">
+        <option value="gateway">gateway.log</option>
+        <option value="localda">localdaserver.log</option>
+        <option value="manager">manager.log</option>
+      </select>
+      <input id="logTail" size="5" value="200" title="последние строк">
+      <button id="btnLoadLog" class="smallBtn">Показать</button>
+    </div>
+    <div id="logPath" class="small mono"></div>
+    <div class="logBox"><pre id="logText" class="logPre"></pre></div>
+  </div>
+</div>
+
+<script src="/common.js"></script>
+<script src="/manager.js"></script>
+</body>
+</html>

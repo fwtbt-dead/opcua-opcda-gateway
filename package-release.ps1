@@ -64,7 +64,15 @@ Copy-Item -LiteralPath (Join-Path $buildDir 'LocalDaServer.exe') -Destination $s
 Copy-Item -Path (Join-Path $Root 'web\*') -Destination (Join-Path $stage 'web') -Recurse -Force
 Copy-Item -LiteralPath (Join-Path $Root 'config.example.json') -Destination $stage
 Copy-Item -LiteralPath (Join-Path $Root 'README.md') -Destination $stage
-foreach ($helper in @('register-com.cmd', 'unregister-com.cmd', 'start-gateway.cmd')) {
+Copy-Item -LiteralPath (Join-Path $Root 'VERSION') -Destination $stage
+foreach ($helper in @(
+        'register-com.cmd',
+        'unregister-com.cmd',
+        'start-gateway.cmd',
+        'install-service.cmd',
+        'uninstall-service.cmd',
+        'start-service.cmd',
+        'stop-service.cmd')) {
     Copy-Item -LiteralPath (Join-Path $Root $helper) -Destination $stage
 }
 

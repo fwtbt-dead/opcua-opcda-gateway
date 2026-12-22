@@ -8,17 +8,24 @@
 <link rel="stylesheet" href="/style.css">
 </head>
 <body>
-<h1>OPC DA Gateway <span id="connBadge" class="badge bad">...</span></h1>
+<h1>OPC DA Gateway <span id="connBadge" class="badge bad">...</span>
+  <span id="bundleTitle" class="hdrInfo"></span>
+  <span class="hdrRight"><a id="managerLink" href="http://127.0.0.1:8081/">Менеджер связок</a></span>
+</h1>
+
+<div class="panel slim">
+  <div id="bundleInfo" class="small mono"></div>
+</div>
 
 <div class="row">
   <div class="panel" id="panelCfg">
-    <h2>1. OPC UA соединение</h2>
+    <h2>1. OPC UA соединение связки</h2>
     <table class="form">
       <tr><td>Endpoint</td><td><input id="endpoint" size="36" placeholder="opc.tcp://host:4840"></td></tr>
       <tr><td>Login</td><td><input id="username" size="20" placeholder="(анонимно)"></td></tr>
       <tr><td>Пароль</td><td><input id="password" type="password" size="20"></td></tr>
       <tr><td>Reconnect, мс</td><td><input id="reconnectMs" size="8" value="5000"></td></tr>
-      <tr><td>Web-порт</td><td><input id="webPort" size="8" value="8081" disabled title="требует перезапуска"></td></tr>
+      <tr><td>Web-порт</td><td><input id="webPort" size="8" value="8082" disabled title="изменяется в менеджере связок"></td></tr>
     </table>
     <div class="btns">
       <button id="btnDiscover">Discover</button>
@@ -30,12 +37,14 @@
   </div>
 
   <div class="panel" id="panelBrowse">
-    <h2>2. Дерево OPC UA</h2>
+    <h2>2. Дерево OPC UA <span class="small">(клик по [+]/[&minus;] — раскрыть/свернуть, по имени переменной — выбрать тег)</span></h2>
     <div class="btns">
       <button id="btnBrowseRoot">Обновить корень</button>
+      <button id="btnCollapseAll">Свернуть всё</button>
+      <input id="treeFilter" size="18" placeholder="фильтр по имени" title="скрыть строки, не содержащие текст">
       <span id="browsePath" class="mono small"></span>
     </div>
-    <div id="browseBox" class="scroll"></div>
+    <div id="browseBox" class="scroll treeBox"></div>
   </div>
 </div>
 
@@ -48,22 +57,23 @@
     <tbody id="tagRows"></tbody>
   </table>
   <div class="btns">
-    <input id="newNodeId" size="28" placeholder="ns=2;s=... (из дерева)">
-    <input id="newDaName" size="28" placeholder="имя DA тега, напр. Line1.Temp">
+    <input id="newNodeId" size="30" class="mono" placeholder="ns=2;s=... (из дерева)">
+    <input id="newDaName" size="26" placeholder="имя DA тега, напр. Line1.Temp">
     <select id="newDaType">
       <option value="auto">auto</option>
-      <option>bool</option><option>int8</option><option>uint8</option>
-      <option>int16</option><option>uint16</option><option>int32</option><option>uint32</option>
-      <option>int64</option><option>uint64</option><option>float</option><option>double</option>
-      <option>string</option><option>datetime</option>
+      <option value="bool">bool</option><option value="int8">int8</option><option value="uint8">uint8</option>
+      <option value="int16">int16</option><option value="uint16">uint16</option><option value="int32">int32</option><option value="uint32">uint32</option>
+      <option value="int64">int64</option><option value="uint64">uint64</option><option value="float">float</option><option value="double">double</option>
+      <option value="string">string</option><option value="datetime">datetime</option>
     </select>
-    <select id="newAccess"><option>RO</option><option>RW</option></select>
+    <select id="newAccess"><option value="RO">RO</option><option value="RW">RW</option></select>
     <button id="btnAddTag">Добавить тег</button>
     <button id="btnSaveTags">Применить маппинг</button>
   </div>
   <div id="tagMsg" class="msg"></div>
 </div>
 
+<script src="/common.js"></script>
 <script src="/app.js"></script>
 </body>
 </html>
